@@ -488,9 +488,11 @@ async function carregar(atualizar, btn){
       for(let i=0;i<ids.length;i+=12){ conn("busy",`Lendo a Tuya… ${Math.min(i+12,ids.length)} de ${ids.length} lojas`); await call("inventario",{atualizar:true, home_ids:ids.slice(i,i+12)}); }
     }
     inv=await call("inventario",{atualizar:false}); const st=await call("status");
+    if(atualizar) Object.keys(S.det).forEach(k=>{ S.det[k]={open:S.det[k].open}; });  // detalhe antigo fora: recarrega ao abrir
     S.lojas=inv.lojas.map(l=>({...l, codigo:l.codigo==="-"?"":(l.codigo||""), cidade:l.cidade||"", uf:l.uf||""})); S.status=st;
     conn("on", atualizar?"Atualizado agora":S.modo==="web"?"Conectado":"Conectado ao sof_lote");
     figs(); chipsUF(); renderLojas(); renderCLojas(); renderMAlvo(); selbar();
+    for(const [hid,d] of Object.entries(S.det)) if(d.open && !d.dados) call("loja_detalhe",{home_id:hid}).then(x=>{ S.det[hid].dados=x; renderDet(hid); }).catch(()=>{});
     if(atualizar) toast(`Inventário lido da Tuya: ${inv.lojas.length} lojas`);
   };
   return btn ? busy(btn, async()=>{ try{ await run(); }catch(e){ conn("on","Conectado ao sof_lote"); throw e; } }) : run();

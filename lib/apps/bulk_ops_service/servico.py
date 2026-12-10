@@ -7,6 +7,7 @@ foto do estado anterior, usada pelo desfazer.
 from __future__ import annotations
 
 import asyncio
+import os
 import json
 import re
 import secrets
@@ -14,12 +15,19 @@ from pathlib import Path
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from . import dominio as D
 from .armazem import Armazem
 from .config import Config
 
 VALIDADE_PLANO_MIN = 15
+FUSO = os.getenv("SOF_FUSO", "America/Recife")
+
+
+def agora_local() -> datetime:
+    """Hora de Brasília/Recife sem fuso anexado (a Vercel roda em UTC; o PC já está no horário local)."""
+    return datetime.now(ZoneInfo(FUSO)).replace(tzinfo=None)
 TIPOS = ("acionamento", "desligamento", "vazamento", "sistema")
 
 
@@ -48,12 +56,12 @@ def _normalizar_acoes(acoes: list[dict]) -> list[dict]:
 
 class Servico:
     def __init__(self, cfg: Config, armazem: Armazem, gateway_factory: Callable[[], Any],
-                 agora: Callable[[], datetime] = datetime.now) -> None:
+                 agora: Callable[[], datetime] | None = None) -> None:
         self.cfg = cfg
         self.db = armazem
         self._gw_factory = gateway_factory
         self._gw = None
-        self.agora = agora
+        self.agora = agora or agora_local
         self.usuario = "pc"  # quem está operando (e-mail na Vercel); vai para o histórico
 
     # ------------------------------------------------------------------ infraestrutura

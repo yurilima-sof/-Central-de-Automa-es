@@ -17,6 +17,7 @@ import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,7 +30,7 @@ class _Base:
     def atualizar(self, nome: str, padrao: Any, fn: Callable[[Any], Any]) -> Any: ...
 
     def historico_add(self, registro: dict) -> None:
-        registro = {"quando": datetime.now().isoformat(timespec="seconds"), **registro}
+        registro = {"quando": datetime.now(ZoneInfo(os.getenv("SOF_FUSO", "America/Recife"))).replace(tzinfo=None).isoformat(timespec="seconds"), **registro}
 
         def fn(h):
             h.insert(0, registro)
@@ -39,7 +40,7 @@ class _Base:
     def contar_chamadas(self, n: int) -> None:
         if not n:
             return
-        mes = datetime.now().strftime("%Y-%m")
+        mes = datetime.now(ZoneInfo(os.getenv("SOF_FUSO", "America/Recife"))).replace(tzinfo=None).strftime("%Y-%m")
 
         def fn(c):
             c[mes] = c.get(mes, 0) + n
