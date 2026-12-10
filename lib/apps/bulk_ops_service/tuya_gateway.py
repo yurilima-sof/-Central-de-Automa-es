@@ -9,6 +9,9 @@ Só as rotas que este serviço usa. Todas comprovadas em produção pelo sof_tuy
 
 from __future__ import annotations
 
+import json
+import logging
+import sys
 from typing import Any, Protocol
 
 BG = "https://images.tuyaus.com/smart/rule/cover/sport.png"
@@ -49,7 +52,15 @@ class TuyaGateway:
 
     async def _r(self, metodo: str, caminho: str, corpo: dict | None = None) -> Any:
         self.chamadas += 1
-        dados = await self._cli.request(metodo, caminho, json_body=corpo)
+        try:
+            dados = await self._cli.request(metodo, caminho, json_body=corpo)
+        except Exception as ex:  # registra o erro da Tuya com o corpo enviado (aparece nos logs da Vercel e no servidor.log)
+            linha = json.dumps({"tuya_erro": getattr(ex, "code", None), "msg": getattr(ex, "message", str(ex)),
+                                "metodo": metodo, "caminho": caminho, "corpo": corpo}, ensure_ascii=False)
+            print(linha, file=sys.stderr, flush=True)  # stderr: no PC o stdout é o canal do MCP
+            logging.warning(linha)
+            msg = getattr(ex, "message", str(ex))
+            raise type(ex)(f"{msg} ({metodo} {caminho})", code=getattr(ex, "code", None)) if hasattr(ex, "code") else ex
         return dados.get("result")
 
     async def automacoes(self, hid: str) -> list[dict]:
