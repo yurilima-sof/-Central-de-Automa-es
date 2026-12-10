@@ -10,6 +10,7 @@ import asyncio
 import json
 import re
 import secrets
+from pathlib import Path
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
@@ -72,11 +73,14 @@ class Servico:
     def lojas(self) -> list[dict]:
         lojas = self.db.ler("lojas", None)
         if lojas is None:  # primeira vez: copia só o cadastro (código, nome, UF, cidade, fuso)
-            if not self.cfg.base_lojas_origem.exists():
+            origem = self.cfg.base_lojas_origem
+            if not origem.exists():  # na Vercel: cadastro empacotado pelo montar.py
+                origem = Path(__file__).with_name("cadastro_lojas.json")
+            if not origem.exists():
                 raise RuntimeError("Cadastro de lojas vazio no banco. Rode a migração pelo PC (migrar_para_upstash).")
-            base = json.loads(self.cfg.base_lojas_origem.read_text(encoding="utf-8"))
+            base = json.loads(origem.read_text(encoding="utf-8"))
             lojas = [{k: l.get(k) for k in ("home_id", "codigo", "nome", "cidade", "uf", "fuso")}
-                     for l in base["lojas"]]
+                     for l in (base["lojas"] if isinstance(base, dict) else base)]
             self.db.gravar("lojas", lojas)
         return lojas
 
