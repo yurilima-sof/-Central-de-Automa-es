@@ -128,6 +128,10 @@ class handler(BaseHTTPRequestHandler):  # noqa: N801 (nome exigido pela Vercel)
         return q.pop("rota", u.path.removeprefix("/api/")).strip("/"), q
 
     def _base(self) -> str:
+        """Endereço oficial (o único cadastrado no Google). Variável SOF_URL_BASE para trocar de domínio."""
+        return _env("SOF_URL_BASE", "https://sof-automacoes.vercel.app").rstrip("/")
+
+    def _host_atual(self) -> str:
         return f"https://{self.headers.get('x-forwarded-host') or self.headers.get('host')}"
 
     def _sessao(self) -> dict | None:
@@ -138,6 +142,8 @@ class handler(BaseHTTPRequestHandler):  # noqa: N801 (nome exigido pela Vercel)
         rota, q = self._rota()
         try:
             if rota == "auth/entrar":
+                if self._host_atual() != self._base():  # login só pelo endereço oficial (cookie e Google)
+                    return self._redir(self._base() + "/api/auth/entrar")
                 estado = secrets.token_urlsafe(16)
                 url = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
                     "client_id": _env("GOOGLE_CLIENT_ID"), "redirect_uri": self._base() + "/api/auth/retorno",
