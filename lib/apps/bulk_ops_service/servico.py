@@ -62,7 +62,8 @@ class Servico:
         self._gw_factory = gateway_factory
         self._gw = None
         self.agora = agora or agora_local
-        self.usuario = "pc"  # quem está operando (e-mail na Vercel); vai para o histórico
+        self.usuario = os.getenv("SOF_LOTE_USUARIO", "pc")  # quem opera: e-mail na Vercel; no PC, SOF_LOTE_USUARIO
+        self.usuario_nome = os.getenv("SOF_LOTE_USUARIO_NOME", "PC (app Claude)")
 
     # ------------------------------------------------------------------ infraestrutura
     @property
@@ -507,14 +508,14 @@ class Servico:
             self.db.contar_chamadas(chamadas)
         res.update({"plano_id": plano_id, "tipo": p["tipo"], "resumo": p["resumo"], "chamadas": chamadas})
         self.db.historico_add({**{k: res.get(k) for k in ("lote_id", "tipo", "resumo", "ok", "feitos", "pulados",
-                                                          "falhas", "chamadas", "abortado")}, "usuario": self.usuario})
+                                                          "falhas", "chamadas", "abortado")}, **self._quem()})
         return res
 
     def _salvar_lote(self, p: dict, foto: list[dict]) -> str:
         lote_id = p["id"].replace("P", "L", 1)
 
         def fn(ls):
-            ls[lote_id] = {"id": lote_id, "tipo": p["tipo"], "resumo": p["resumo"],
+            ls[lote_id] = {"id": lote_id, "tipo": p["tipo"], "resumo": p["resumo"], **self._quem(),
                            "quando": self.agora().isoformat(timespec="seconds"), "foto": foto}
             if p.get("lote_origem") and p["lote_origem"] in ls:
                 ls[p["lote_origem"]]["desfeito"] = lote_id
@@ -708,7 +709,8 @@ class Servico:
             mp = {"id": mp_id, "nome": p["nome"], "data": p["data"], "corte": p["corte"], "religar": p["religar"],
                   "desativa_as": p["desativa_as"], "escopo": p["escopo"], "alvo": p["alvo"], "status": "programado",
                   "desligar_no_corte": p.get("desligar_no_corte", True),
-                  "criado_em": self.agora().isoformat(timespec="seconds"), "lojas": lojas_ok}
+                  "criado_em": self.agora().isoformat(timespec="seconds"), "lojas": lojas_ok,
+                  "criado_por": self.usuario, "criado_por_nome": self.usuario_nome}
             self.db.atualizar("meio_periodo", [], lambda ms: [mp, *ms][:200])
         lote_id = self._salvar_lote(p, [])
         return {"ok": not falhas, "lote_id": lote_id, "mp_id": mp_id, "feitos": len(lojas_ok), "pulados": 0,
@@ -766,6 +768,7 @@ class Servico:
                     m["lojas"].update(novas)
                     m.update({k: p[k] for k in ("data", "corte", "religar", "nome", "desativa_as", "desligar_no_corte")})
                     m["editado_em"] = self.agora().isoformat(timespec="seconds")
+                    m["editado_por"], m["editado_por_nome"] = self.usuario, self.usuario_nome
             return ms
         self.db.atualizar("meio_periodo", [], fn)
         lote_id = self._salvar_lote(p, [])
@@ -808,6 +811,7 @@ class Servico:
                     m["status"] = status
                     m["pendencias"] = pendencias
                     m["encerrado_em"] = self.agora().isoformat(timespec="seconds")
+                    m["encerrado_por"], m["encerrado_por_nome"] = self.usuario, self.usuario_nome
             return ms
         self.db.atualizar("meio_periodo", [], fn)
 
@@ -852,7 +856,7 @@ class Servico:
             self._mp_status(mp["id"], "concluido" if not pend else "em_andamento", pend)
             feitos.append({"id": mp["id"], "nome": mp["nome"], "ok": not pend, "pendencias": pend})
             self.db.historico_add({"tipo": "conferir_meio_periodo", "resumo": f"conferência {mp['nome']} {mp['data']}",
-                                   "ok": not pend, "chamadas": self.gw.chamadas - antes, "usuario": self.usuario})
+                                   "ok": not pend, "chamadas": self.gw.chamadas - antes, **self._quem()})
         return {"conferidos": feitos}
 
     # ------------------------------------------------------------------ consulta
@@ -869,9 +873,13 @@ class Servico:
     def historico(self, limite: int = 50) -> list[dict]:
         return self.db.ler("historico", [])[:limite]
 
+    def _quem(self) -> dict:
+        """Quem fez a alteração: vai para histórico, lotes e meio período."""
+        return {"usuario": self.usuario, "usuario_nome": self.usuario_nome}
+
     def lotes(self, limite: int = 30) -> list[dict]:
         ls = sorted(self.db.ler("lotes", {}).values(), key=lambda x: x["quando"], reverse=True)[:limite]
-        return [{k: l.get(k) for k in ("id", "tipo", "resumo", "quando", "desfeito")} |
+        return [{k: l.get(k) for k in ("id", "tipo", "resumo", "quando", "desfeito", "usuario", "usuario_nome")} |
                 {"alterados": sum(1 for f in l["foto"] if f.get("alterado")),
                  "pode_desfazer": l["tipo"] in ("automacoes", "cenas") and not l.get("desfeito")
                  and any(f.get("alterado") for f in l["foto"])} for l in ls]

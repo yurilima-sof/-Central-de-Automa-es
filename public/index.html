@@ -286,8 +286,9 @@ button,input,select{font:inherit;color:inherit}
 
   <section class="card view" data-view="historico" hidden style="max-width:1100px">
     <h1 style="font-size:clamp(24px,3vw,30px)">Histórico</h1>
+    <p>Toda alteração fica registrada com quem fez, quando e quantas chamadas usou. Lotes de automações e cenas podem ser desfeitos.</p>
     <div id="lotes"></div>
-    <h2 style="font-size:var(--t-h)">Registro</h2>
+    <h2 style="font-size:var(--t-h)">Registro de quem fez o quê</h2>
     <div style="overflow-x:auto"><table class="tb" id="tHist"><thead><tr><th>Quando</th><th>O quê</th><th>Resultado</th><th class="num">Chamadas</th><th>Quem</th></tr></thead><tbody></tbody></table></div>
   </section>
 </main>
@@ -411,6 +412,7 @@ async function abrirLoja(hid){
   const l=S.lojas.find(x=>x.home_id===hid);if(!l){$("#room").innerHTML=`<div class="empty">Escolha uma loja.</div>`;return;}
   if(!S.det[hid]){$("#room").innerHTML=`<div class="empty">Carregando ${esc(l.nome)}…</div>`;
     try{S.det[hid]=await call("loja_detalhe",{home_id:hid});}catch(e){$("#room").innerHTML=`<div class="empty why">${esc(msgErro(e))}</div>`;return;}}
+  podarPend(hid);
   if(S.atual===hid)renderRoom();
 }
 const IC={horario:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
@@ -451,10 +453,16 @@ $("#room").addEventListener("change",e=>{
   else return;
   renderRoom();pendBar();
 });
+function podarPend(hid){  // mudança guardada que já não faz sentido (automação sumiu ou já está no estado pedido) sai da lista
+  const auts=S.det[hid]?.automacoes;if(!auts)return;
+  for(const [k,p] of [...S.pend.entries()]){if(p.hid!==hid)continue;const a=auts.find(x=>x.id===p.id);if(!a||a.ativa===p.alvo)S.pend.delete(k);}
+  pendBar();salvar();
+}
 function pendBar(){
   const ps=[...S.pend.values()],off=ps.filter(p=>!p.alvo).length,on=ps.length-off,lj=new Set(ps.map(p=>p.hid)).size;
   $("#pend").hidden=!ps.length||!["","#automacoes"].includes(location.hash)||!S.pronto;
   $("#pendTxt").textContent=`${ps.length} mudança(s) em ${lj} loja(s)`;
+  salvar();
   $("#pendOff").hidden=!off;$("#pendOff").textContent=`Revisar desligar ${off}`;$("#pendOn").hidden=!on;$("#pendOn").textContent=`Revisar ligar ${on}`;
 }
 const selPend=alvo=>[...S.pend.values()].filter(p=>p.alvo===alvo).map(p=>({home_id:p.hid,automation_id:p.id}));
@@ -513,7 +521,7 @@ async function loadMP(){try{const ms=await call("meio_periodo_listar");S.mps=ms;
   const sit={programado:["tag--warn","Programado"],em_andamento:["tag--crit","Com pendência"],concluido:["tag--ok","Concluído"],cancelado:["","Cancelado"]};
   $("#mpLista").innerHTML=ms.length?ms.map(m=>{const[cl,tx]=sit[m.status]||["",m.status],ativo=["programado","em_andamento"].includes(m.status);
     return `<div class="mpitem"><span class="mpitem__ic">${esc(dm(m.data))}</span><div><div class="mpitem__n">${esc(m.nome)}</div>
-      <div class="sm muted">Desliga às ${esc(m.corte)}, religa às ${esc(m.religar)}, ${Object.keys(m.lojas).length} loja(s)</div><span class="tag ${m.precisa_conferir?"tag--crit":cl}">${m.precisa_conferir?"Aguardando conferência":tx}</span>
+      <div class="sm muted">Desliga às ${esc(m.corte)}, religa às ${esc(m.religar)}, ${Object.keys(m.lojas).length} loja(s)</div><div class="sm muted">Programado por ${esc(m.criado_por_nome||m.criado_por||"não registrado")}${m.editado_por?`, editado por ${esc(m.editado_por_nome||m.editado_por)}`:""}${m.encerrado_por&&m.status==="cancelado"?`, cancelado por ${esc(m.encerrado_por_nome||m.encerrado_por)}`:""}</div><span class="tag ${m.precisa_conferir?"tag--crit":cl}">${m.precisa_conferir?"Aguardando conferência":tx}</span>
       ${ativo?`<div class="row">${m.status==="programado"&&!m.precisa_conferir?`<button type="button" class="btn btn--sm" data-edit="${esc(m.id)}">Editar</button>`:""}<button type="button" class="btn btn--sm btn--danger" data-cancel="${esc(m.id)}">Cancelar</button></div>`:""}</div></div>`;}).join("")
     :`<div class="empty">Nenhum meio período programado.</div>`;
   const pend=ms.filter(m=>m.precisa_conferir).length;
@@ -528,8 +536,8 @@ $("#btnConferir").onclick=e=>conferir(e.target);
 
 /* ---------- histórico */
 async function loadHist(){try{const h=await call("historico",{limite:60});
-  $("#lotes").innerHTML=h.lotes.length?h.lotes.map(l=>`<div class="lote"><div><b>${esc(l.resumo)}</b><div class="sm muted">${esc(dt(l.quando))}, ${l.alterados} alterado(s)${l.desfeito?", já desfeito":""}</div></div>${l.pode_desfazer?`<button type="button" class="btn btn--sm" data-undo="${esc(l.id)}">Desfazer</button>`:""}</div>`).join(""):`<div class="empty">Nenhum lote ainda.</div>`;
-  $("#tHist tbody").innerHTML=h.historico.length?h.historico.map(x=>`<tr><td>${esc(dt(x.quando))}</td><td>${esc(x.resumo||x.tipo)}</td><td><span class="tag ${x.ok?"tag--ok":"tag--crit"}">${x.ok?"Certo":"Com falhas"}</span>${x.feitos!=null?` <span class="sm muted">${x.feitos} feito(s)</span>`:""}</td><td class="num">${x.chamadas??""}</td><td class="sm muted">${esc(x.usuario||"")}</td></tr>`).join(""):`<tr><td colspan="5" class="muted">Sem registros.</td></tr>`;
+  $("#lotes").innerHTML=h.lotes.length?h.lotes.map(l=>`<div class="lote"><div><b>${esc(l.resumo)}</b><div class="sm muted">${esc(dt(l.quando))}, por <b>${esc(l.usuario_nome||l.usuario||"não registrado")}</b>, ${l.alterados} alterado(s)${l.desfeito?", já desfeito":""}</div></div>${l.pode_desfazer?`<button type="button" class="btn btn--sm" data-undo="${esc(l.id)}">Desfazer</button>`:""}</div>`).join(""):`<div class="empty">Nenhum lote ainda.</div>`;
+  $("#tHist tbody").innerHTML=h.historico.length?h.historico.map(x=>`<tr><td>${esc(dt(x.quando))}</td><td>${esc(x.resumo||x.tipo)}</td><td><span class="tag ${x.ok?"tag--ok":"tag--crit"}">${x.ok?"Certo":"Com falhas"}</span>${x.feitos!=null?` <span class="sm muted">${x.feitos} feito(s)</span>`:""}</td><td class="num">${x.chamadas??""}</td><td><span title="${esc(x.usuario||"")}">${esc(x.usuario_nome||x.usuario||"não registrado")}</span></td></tr>`).join(""):`<tr><td colspan="5" class="muted">Sem registros.</td></tr>`;
  }catch(e){$("#lotes").innerHTML=`<div class="empty why">${esc(msgErro(e))}</div>`;}}
 $("#lotes").addEventListener("click",e=>{const b=e.target.closest("[data-undo]");if(b)busy(b,async()=>mostrarPlano(await call("desfazer",{lote_id:b.dataset.undo})));});
 
@@ -599,7 +607,26 @@ $("#btnSync").onclick=e=>carregar(true,e.target.closest("button"));
 function mostrarLogin(){$("#login").hidden=false;S.pronto=false;tab();$$("#btnSync,#btnSair,#quem,#pend").forEach(e=>e.hidden=true);conn("off","Não conectado");
   const er=new URLSearchParams(location.search).get("erro");$("#loginErro").textContent=er==="dominio"?"Use uma conta Google @sof.eco.br.":er?"O login não foi concluído. Tente de novo.":"";}
 
-renderScenes();stepUI();tab();mCheck();
+/* ---------- estado da tela: sobrevive a troca de aba, de loja e a recarregar a página (só neste navegador) */
+function salvar(){mem.set("estado",{pend:[...S.pend.values()],uf:S.uf,q:$("#qLoja").value,acao:S.acao,tipo:S.tipo,qNome:$("#qNome").value,bulk:!$("#bulk").hidden,
+  perfil:S.perfil,temp:S.temp,tempOn:$("#cTempOn").checked,vento:S.vento,cSel:[...S.cSel],escopo:S.escopo,mAlvo:[...S.mAlvo],
+  m:{nome:$("#mNome").value,data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,off:$("#mOff").checked},salvoEm:Date.now()});}
+function setSeg(sel,v){$$(sel+" button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===v));}
+function restaurar(){const e=mem.get("estado",null);if(!e)return;
+  if(Date.now()-(e.salvoEm||0)>7*864e5){mem.set("estado",null);return;}  // mais de 7 dias: começa limpo
+  (e.pend||[]).forEach(p=>S.pend.set(p.hid+"|"+p.id,p));
+  S.uf=e.uf||null;$("#qLoja").value=e.q||"";S.acao=e.acao||"desligar";setSeg("#segAcao",S.acao);S.tipo=e.tipo||"acionamento";setSeg("#segTipo",S.tipo);
+  $("#qNome").value=e.qNome||"";$("#bulk").hidden=!e.bulk;
+  S.perfil=e.perfil||"T-HIGH";S.temp=e.temp||24;$("#cTempOn").checked=e.tempOn!==false;S.vento=e.vento??"";setSeg("#segVento",S.vento);(e.cSel||[]).forEach(x=>S.cSel.add(x));
+  S.escopo=e.escopo||"loja";setSeg("#segEscopo",S.escopo);(e.mAlvo||[]).forEach(x=>S.mAlvo.add(x));
+  if(e.m){$("#mNome").value=e.m.nome||"Meio período";if(e.m.data&&e.m.data>=hoje())$("#mData").value=e.m.data;$("#mCorte").value=e.m.corte||"14:00";$("#mReligar").value=e.m.religar||"23:50";$("#mOff").checked=e.m.off!==false;}
+  if(!location.hash&&mem.get("aba",""))history.replaceState(null,"","#"+mem.get("aba",""));
+}
+function hoje(){const d=new Date();return`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;}
+["click","change","input"].forEach(t=>document.addEventListener(t,()=>setTimeout(salvar,0)));
+addEventListener("hashchange",()=>mem.set("aba",location.hash.slice(1)));
+
+restaurar();renderScenes();stepUI();tab();mCheck();
 (async()=>{
   if(!window.claude?.use){S.modo="web";
     try{const r=await fetch("/api/eu",{credentials:"same-origin"});if(r.status===401){mostrarLogin();return;}S.eu=await r.json();}catch{conn("off","Sem conexão");return;}

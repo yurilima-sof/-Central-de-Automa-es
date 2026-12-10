@@ -93,13 +93,13 @@ def _cookie(nome: str, valor: str, max_age: int) -> str:
 
 
 # ------------------------------------------------------------------ serviço (um por requisição)
-def _ferramentas(usuario: str) -> Ferramentas:
+def _ferramentas(usuario: str, nome: str = "") -> Ferramentas:
     cfg = carregar()
     if not cfg.redis_url:
         raise RuntimeError("Banco não configurado: ligue o Upstash ao projeto (REDIS_URL/KV_URL).")
     svc = Servico(cfg, ArmazemRedis(cfg.redis_url),
                   lambda: TuyaGateway(cfg.client_id, cfg.secret, cfg.base_url, cfg.qps, cfg.redis_url))
-    svc.usuario = usuario
+    svc.usuario, svc.usuario_nome = usuario, nome or usuario
     return Ferramentas(svc)
 
 
@@ -176,7 +176,7 @@ class handler(BaseHTTPRequestHandler):  # noqa: N801 (nome exigido pela Vercel)
             if rota == "cron/conferir":
                 if not self._cron_ok(q):
                     return self._json(401, {"erro": "não autorizado: confira o CRON_SECRET no header Authorization"})
-                return self._json(200, asyncio.run(_ferramentas("cron").meio_periodo_conferir()))
+                return self._json(200, asyncio.run(_ferramentas("cron", "Conferência automática").meio_periodo_conferir()))
             return self._json(404, {"erro": "rota não encontrada"})
         except Exception as ex:  # noqa: BLE001
             traceback.print_exc()
@@ -212,7 +212,7 @@ class handler(BaseHTTPRequestHandler):  # noqa: N801 (nome exigido pela Vercel)
         try:
             n = int(self.headers.get("Content-Length") or 0)
             args = json.loads(self.rfile.read(n) or b"{}") if n else {}
-            f = _ferramentas(s["e"])
+            f = _ferramentas(s["e"], s.get("n") or s["e"])
             if not f.permitido(nome, _papel(s["e"]), args):
                 return self._json(403, {"erro": "Seu acesso não permite esta ação (papel: "
                                                 f"{_papel(s['e'])}). Peça a um admin."})
