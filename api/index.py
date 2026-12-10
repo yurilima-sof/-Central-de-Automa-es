@@ -134,6 +134,20 @@ class handler(BaseHTTPRequestHandler):  # noqa: N801 (nome exigido pela Vercel)
     def _host_atual(self) -> str:
         return f"https://{self.headers.get('x-forwarded-host') or self.headers.get('host')}"
 
+    def _cron_ok(self, q: dict) -> bool:
+        """Aceita 'Authorization: Bearer <segredo>', 'Authorization: <segredo>' ou 'X-Cron-Secret: <segredo>'
+        (Vercel Cron e cron-job.org). Espaços e aspas nas pontas são ignorados."""
+        segredo = _env("CRON_SECRET")
+        if not segredo:
+            return False
+        for v in (self.headers.get("Authorization"), self.headers.get("X-Cron-Secret")):
+            v = (v or "").strip().strip('"').strip()
+            if v.lower().startswith("bearer "):
+                v = v[7:].strip()
+            if v and hmac.compare_digest(v, segredo):
+                return True
+        return False
+
     def _sessao(self) -> dict | None:
         return _ler_assinado(_cookies(self.headers).get(COOKIE, ""))
 
@@ -160,8 +174,8 @@ class handler(BaseHTTPRequestHandler):  # noqa: N801 (nome exigido pela Vercel)
                     return self._json(401, {"erro": "Entre com sua conta Google @sof.eco.br."})
                 return self._json(200, {"email": s["e"], "nome": s.get("n"), "papel": _papel(s["e"])})
             if rota == "cron/conferir":
-                if self.headers.get("Authorization") != f"Bearer {_env('CRON_SECRET')}" or not _env("CRON_SECRET"):
-                    return self._json(401, {"erro": "não autorizado"})
+                if not self._cron_ok(q):
+                    return self._json(401, {"erro": "não autorizado: confira o CRON_SECRET no header Authorization"})
                 return self._json(200, asyncio.run(_ferramentas("cron").meio_periodo_conferir()))
             return self._json(404, {"erro": "rota não encontrada"})
         except Exception as ex:  # noqa: BLE001
