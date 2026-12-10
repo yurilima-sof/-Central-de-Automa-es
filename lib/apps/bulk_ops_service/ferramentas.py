@@ -78,11 +78,15 @@ class Ferramentas:
     async def meio_periodo_planejar(self, data: str = "", corte: str = "", escopo: str = "loja",
                                     alvo: list[str] | None = None, nome: str = "Meio período",
                                     religar: str = "23:50", desligar_no_corte: bool = True,
-                                    editar_mp_id: str | None = None) -> dict:
+                                    editar_mp_id: str | None = None, modo: str = "meio_periodo",
+                                    data_fim: str = "") -> dict:
+        """modo='feriado': dia inteiro de data até data_fim (corte é ignorado)."""
         if editar_mp_id:
             return await self.svc.planejar_editar_meio_periodo(editar_mp_id, data or None, corte or None,
-                                                               religar or None, nome or None, desligar_no_corte)
-        return await self.svc.planejar_meio_periodo(data, corte, escopo, alvo, nome, religar, desligar_no_corte)
+                                                               religar or None, nome or None, desligar_no_corte,
+                                                               data_fim or None)
+        return await self.svc.planejar_meio_periodo(data, corte, escopo, alvo, nome, religar, desligar_no_corte,
+                                                    modo, data_fim)
 
     async def meio_periodo_editar(self, mp_id: str, data: str | None = None, corte: str | None = None,
                                   religar: str | None = None, nome: str | None = None,

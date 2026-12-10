@@ -151,6 +151,55 @@ def validar_meio_periodo(dia: date, corte: str, religar: str, agora: datetime) -
         raise ValueError(f"O corte precisa ser pelo menos {FOLGA_DESATIVAR_MIN + 2} minutos no futuro.")
 
 
+# ------------------------------------------------------------------ Feriado (dia inteiro, um ou mais dias)
+MAX_DIAS_FERIADO = 7
+FOLGA_FERIADO_HOJE_MIN = 3  # feriado que começa hoje: pausa daqui a 3 min
+
+
+def dias_entre(ini: date, fim: date) -> list[date]:
+    return [ini + timedelta(days=i) for i in range((fim - ini).days + 1)]
+
+
+def decidir_feriado(a: dict, dias: list[date]) -> tuple[bool, str]:
+    """Pausa todo acionamento ativo que rodaria em algum dos dias do feriado."""
+    if a["tipo"] != "acionamento" or not a["ativa"]:
+        return decidir_meio_periodo(a, dias[0], "00:00")
+    if a["horarios"]:
+        for d in dias:
+            do_dia = sorted(h["time"] for h in a["horarios"] if _vale_no_dia(h, d))
+            if do_dia:
+                return True, f"roda {', '.join(do_dia)} em {d:%d/%m}"
+        return False, "não roda nos dias do feriado"
+    if not a["janelas"]:
+        return True, "acionamento por sensor sem faixa de horário"
+    for d in dias:
+        if any(len(j["loops"]) == 7 and j["loops"][idx_loops(d)] == "1" for j in a["janelas"]):
+            return True, f"faixa de horário vale em {d:%d/%m}"
+    return False, "faixa de horário não vale nos dias do feriado"
+
+
+def validar_feriado(ini: date, fim: date, religar: str, agora: datetime) -> str:
+    """Valida e devolve o horário em que a Tuya pausa os acionamentos no primeiro dia."""
+    if fim < ini:
+        raise ValueError("A data final precisa ser igual ou depois da inicial.")
+    if (fim - ini).days + 1 > MAX_DIAS_FERIADO:
+        raise ValueError(f"Feriado de no máximo {MAX_DIAS_FERIADO} dias seguidos.")
+    if ini < agora.date():
+        raise ValueError("A data inicial já passou.")
+    if ini > agora.date():
+        pausa = "00:00"
+    else:
+        m = agora.hour * 60 + agora.minute + FOLGA_FERIADO_HOJE_MIN + 1
+        if m >= 24 * 60 - 2:
+            raise ValueError("Tarde demais para começar hoje: programe a partir de amanhã.")
+        pausa = hhmm(m)
+    fim_dt = datetime.combine(fim, datetime.min.time()) + timedelta(minutes=minutos(religar))
+    inicio_dt = datetime.combine(ini, datetime.min.time()) + timedelta(minutes=minutos(pausa))
+    if fim_dt <= inicio_dt + timedelta(minutes=10):
+        raise ValueError("O horário de religar precisa ser depois do início do feriado.")
+    return pausa
+
+
 def regras(executor: str, ids: list[str]) -> list[dict]:
     return [{"action_executor": executor, "entity_id": i, "executor_property": {}} for i in ids]
 

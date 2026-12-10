@@ -65,12 +65,14 @@ button,input,select{font:inherit;color:inherit}
 .tabs button{display:flex;align-items:center;gap:8px;border:0;background:none;border-radius:11px;padding:9px 16px;cursor:pointer;font-weight:600;color:var(--muted);min-height:42px;transition:background-color .16s var(--ease),color .16s var(--ease)}
 .tabs button svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .tabs button:hover{color:var(--ink)}
+.tl-s{display:none}
 .tabs button[aria-selected=true]{background:var(--navy);color:#fff}
 .tabs button[aria-selected=true] svg{color:var(--gold)}
 @media(max-width:760px){
  .tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;width:auto;border-radius:18px 18px 0 0;border-bottom:0;justify-content:space-around;padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
  .tabs button{flex-direction:column;gap:2px;padding:6px 4px;font-size:var(--t-sm);flex:1;min-height:52px}
  .tabs button[aria-selected=true]{background:var(--sky);color:var(--navy)}
+ .tl-l{display:none}.tl-s{display:inline!important}
  [data-theme=dark] .tabs button[aria-selected=true]{color:#fff}
  .tabs button[aria-selected=true] svg{color:var(--navy-2)}
 }
@@ -111,7 +113,7 @@ button,input,select{font:inherit;color:inherit}
   <nav class="tabs" id="tabs" role="tablist" aria-label="Áreas">
     <button type="button" role="tab" data-tab="automacoes"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.3 7.2a8 8 0 1 0 11.4 0"/></svg>Automações</button>
     <button type="button" role="tab" data-tab="cenas"><svg viewBox="0 0 24 24"><path d="M10 14.5V5a2 2 0 1 1 4 0v9.5a4 4 0 1 1-4 0z"/><path d="M12 11v6"/></svg>Cenas</button>
-    <button type="button" role="tab" data-tab="meio"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17"/></svg>Meio período</button>
+    <button type="button" role="tab" data-tab="meio"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17"/></svg><span class="tl-l">Meio período e feriado</span><span class="tl-s">Feriados</span></button>
     <button type="button" role="tab" data-tab="historico"><svg viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 4v4h4"/><path d="M12 8v4l3 2"/></svg>Histórico</button>
   </nav>
   <section class="card" id="login" hidden style="padding:28px 24px;display:flex;flex-direction:column;gap:12px;align-items:flex-start">
@@ -262,16 +264,18 @@ button,input,select{font:inherit;color:inherit}
 </style>
   <div class="mp" data-view="meio" hidden>
     <section class="card view">
-      <h1 style="font-size:clamp(24px,3vw,30px)">Meio período</h1>
-      <p>Num dia escolhido, a loja desliga mais cedo. Depois do horário, o que ligaria ou mudaria temperatura fica pausado, e à noite a própria Tuya volta tudo ao normal. Varreduras e vazamento seguem ativos.</p>
+      <h1 style="font-size:clamp(24px,3vw,30px)" id="mTit">Meio período</h1>
+      <div class="seg" id="segModo" style="margin-bottom:12px"><button type="button" data-v="meio_periodo" aria-pressed="true">Meio período</button><button type="button" data-v="feriado">Feriado</button></div>
+      <p id="mDesc">Num dia escolhido, a loja desliga mais cedo. Depois do horário, o que ligaria ou mudaria temperatura fica pausado, e à noite a própria Tuya volta tudo ao normal. Varreduras e vazamento seguem ativos.</p>
       <div class="banner banner--warn" id="mEditInfo" hidden></div>
       <label class="field">Nome<input id="mNome" value="Meio período" maxlength="40"></label>
       <div class="row">
-        <label class="field" style="flex:1 1 150px">Dia<input id="mData" type="date"></label>
-        <label class="field" style="flex:1 1 120px">Desligar às<input id="mCorte" type="time" value="14:00"></label>
-        <label class="field" style="flex:1 1 120px">Religar às<input id="mReligar" type="time" value="23:50"></label>
+        <label class="field" style="flex:1 1 150px"><span id="mDataLbl">Dia</span><input id="mData" type="date"></label>
+        <label class="field" style="flex:1 1 150px" id="mFimF" hidden>Até<input id="mDataFim" type="date"></label>
+        <label class="field" style="flex:1 1 120px" id="mCorteF">Desligar às<input id="mCorte" type="time" value="14:00"></label>
+        <label class="field" style="flex:1 1 120px"><span id="mRelLbl">Religar às</span><input id="mReligar" type="time" value="23:50"></label>
       </div>
-      <div class="switchrow"><label class="sw"><input type="checkbox" id="mOff" checked aria-label="Desligar as máquinas no horário"><span></span></label><span>Desligar as máquinas no horário</span></div>
+      <div class="switchrow"><label class="sw"><input type="checkbox" id="mOff" checked aria-label="Desligar as máquinas no horário"><span></span></label><span id="mOffLbl">Desligar as máquinas no horário</span></div>
       <div id="mOnde"><div class="sm muted" style="margin-bottom:6px">Onde</div>
         <div class="seg" id="segEscopo"><button type="button" data-v="loja" aria-pressed="true">Lojas</button><button type="button" data-v="cidade">Cidades</button><button type="button" data-v="uf">UFs</button><button type="button" data-v="todas">Todas</button></div>
         <div id="mAlvo" style="margin-top:12px"></div></div>
@@ -393,7 +397,7 @@ function renderHomes(){
   $("#homes").innerHTML=vis.map(l=>{const c=l.contagem||{},t=c.acionamento||0,a=c.acionamento_ativas||0;
     return `<button type="button" class="home" data-hid="${esc(l.home_id)}" aria-current="${l.home_id===S.atual}">
       <span class="home__ic" aria-hidden="true">${esc(l.uf||"?")}</span>
-      <span><span class="home__n" style="display:block">${nomeLoja(l)}</span><span class="home__s" style="display:block">${esc(lugar(l))}${l.meio_periodo?.length?", meio período "+esc(dm(l.meio_periodo[0].data)):""}${l.liberada?"":", só leitura"}</span></span>
+      <span><span class="home__n" style="display:block">${nomeLoja(l)}</span><span class="home__s" style="display:block">${esc(lugar(l))}${l.meio_periodo?.length?(l.meio_periodo[0].modo==="feriado"?", feriado ":", meio período ")+esc(dm(l.meio_periodo[0].data)):""}${l.liberada?"":", só leitura"}</span></span>
       <span class="home__c" title="Acionamentos ligados">${a}/${t}<i><b style="width:${t?a/t*100:0}%"></b></i></span></button>`;}).join("")||`<div class="empty">Nenhuma loja com esse filtro.</div>`;
   $("#pickLoja").innerHTML=vis.map(l=>`<option value="${esc(l.home_id)}" ${l.home_id===S.atual?"selected":""}>${esc((l.codigo?l.codigo+" ":"")+l.nome)}</option>`).join("");
 }
@@ -433,7 +437,8 @@ function renderRoom(){
   $("#room").innerHTML=`<div class="room__head"><div><h1>${nomeLoja(l)}</h1>
       <div class="room__meta"><span>${esc(lugar(l))}</span><span>Lido da Tuya ${esc(dt(l.atualizado_em))}</span>${S.eu?.papel==="leitura"?`<span class="tag">Só consulta</span>`:l.liberada?`<span class="tag tag--ok">Pode alterar</span>`:`<span class="tag">Só leitura</span>`}</div></div>
       <button class="btn btn--sm" id="lerLoja" type="button" ${S.eu?.papel==="leitura"?"hidden":""}>Ler esta loja <span class="cost">2 chamadas</span></button></div>
-    ${mp.length?`<div class="banner banner--warn"><b>Meio período em ${esc(dm(mp[0].data))}</b><span>Desliga às ${esc(mp[0].corte)} e religa às ${esc(mp[0].religar||"23:50")}. ${mp[0].pausadas} automação(ões) ficam pausadas nesse dia.</span></div>`:""}
+    ${mp.map(m=>m.modo==="feriado"?`<div class="banner banner--warn"><b>Feriado ${esc(m.nome)}: ${esc(periodoMP(m))}</b><span>Loja fechada o dia todo. ${m.pausadas} acionamento(s) ficam pausados e a Tuya religa às ${esc(m.religar||"23:50")} do último dia.</span></div>`
+      :`<div class="banner banner--warn"><b>Meio período em ${esc(dm(m.data))}</b><span>Desliga às ${esc(m.corte)} e religa às ${esc(m.religar||"23:50")}. ${m.pausadas} automação(ões) ficam pausadas nesse dia.</span></div>`).join("")}
     <div class="sum"><div><b>${c.acionamento_ativas||0}/${c.acionamento||0}</b><span>acionamentos ligados</span></div><div><b>${c.desligamento_ativas||0}/${c.desligamento||0}</b><span>desligamentos ligados</span></div><div><b>${(d.cenas||[]).filter(x=>x.perfil).length}</b><span>cenas padrão</span></div></div>
     ${!auts.length?`<div class="empty">Sem automações no último retrato. Use "Ler esta loja".</div>`:""}
     ${grupos.map(([t,nome,sub])=>{const g=auts.filter(a=>a.tipo===t);if(!g.length)return"";const on=g.filter(efet).length;
@@ -493,6 +498,16 @@ $("#btnCenas").onclick=e=>busy(e.target.closest("button"),async()=>mostrarPlano(
 /* ---------- meio período */
 $("#mData").value=(d=>{d.setDate(d.getDate()+1);return`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`})(new Date());
 segBind("#segEscopo",v=>{S.escopo=v;S.mAlvo.clear();renderMAlvo();});
+S.mModo="meio_periodo";
+const TXT_MODO={meio_periodo:{tit:"Meio período",nome:"Meio período",desc:"Num dia escolhido, a loja desliga mais cedo. Depois do horário, o que ligaria ou mudaria temperatura fica pausado, e à noite a própria Tuya volta tudo ao normal. Varreduras e vazamento seguem ativos.",dia:"Dia",rel:"Religar às",off:"Desligar as máquinas no horário"},
+  feriado:{tit:"Feriado",nome:"Feriado",desc:"A loja fica fechada o dia todo, de uma data até outra (até 7 dias seguidos). À meia-noite do primeiro dia, a Tuya pausa todos os acionamentos e desliga as máquinas. No último dia, ela mesma volta tudo ao normal. Se o feriado for hoje, a pausa começa 3 minutos depois de você confirmar. Varreduras e vazamento seguem ativos.",dia:"De",rel:"Religar no último dia às",off:"Desligar as máquinas no início"}};
+function setModo(v,manterNome){const ant=TXT_MODO[S.mModo].nome,t=TXT_MODO[v];S.mModo=v;setSeg("#segModo",v);
+  $("#mTit").textContent=t.tit;$("#mDesc").textContent=t.desc;$("#mDataLbl").textContent=t.dia;$("#mRelLbl").textContent=t.rel;$("#mOffLbl").textContent=t.off;
+  $("#mFimF").hidden=v!=="feriado";$("#mCorteF").hidden=v==="feriado";
+  if(!manterNome&&(!$("#mNome").value.trim()||$("#mNome").value===ant))$("#mNome").value=t.nome;
+  if(v==="feriado"&&(!$("#mDataFim").value||$("#mDataFim").value<$("#mData").value))$("#mDataFim").value=$("#mData").value;mCheck();}
+segBind("#segModo",v=>{if(S.edit)return setSeg("#segModo",S.mModo);setModo(v);});
+function diasEntre(a,b){return Math.round((new Date(b+"T12:00")-new Date(a+"T12:00"))/864e5)+1;}
 function renderMAlvo(){
   const lib=S.lojas.filter(l=>l.liberada);let h="";
   if(S.escopo==="todas")h=`<p class="sm muted" style="margin:0">Todas as ${lib.length} lojas liberadas.</p>`;
@@ -503,35 +518,40 @@ function renderMAlvo(){
 }
 $("#mAlvo").addEventListener("click",e=>{const b=e.target.closest("button[data-m]");if(!b)return;const v=b.dataset.m;S.mAlvo.has(v)?S.mAlvo.delete(v):S.mAlvo.add(v);renderMAlvo();});
 $("#mAlvo").addEventListener("change",e=>{const v=e.target.dataset?.m;if(!v)return;e.target.checked?S.mAlvo.add(v):S.mAlvo.delete(v);mCheck();});
-["#mData","#mCorte","#mReligar"].forEach(s=>$(s).addEventListener("input",mCheck));
+["#mData","#mDataFim","#mCorte","#mReligar"].forEach(s=>$(s).addEventListener("input",mCheck));
+$("#mData").addEventListener("change",()=>{if(S.mModo==="feriado"&&(!$("#mDataFim").value||$("#mDataFim").value<$("#mData").value))$("#mDataFim").value=$("#mData").value;mCheck();});
 function nLojasMP(){if(S.edit)return Object.keys(S.edit.lojas).length;if(S.escopo==="todas")return S.lojas.filter(l=>l.liberada).length;if(S.escopo==="loja")return S.mAlvo.size;
   const k=S.escopo==="uf"?"uf":"cidade";return S.lojas.filter(l=>l.liberada&&S.mAlvo.has(l[k])).length;}
-function mCheck(){const n=nLojasMP(),c=$("#mCorte").value,r=$("#mReligar").value;let why="";
-  if(!$("#mData").value||!c)why="Informe o dia e o horário de desligar.";else if(r<=c)why="O horário de religar precisa ser depois do desligar.";else if(!n)why="Escolha onde aplicar.";
+function mCheck(){const n=nLojasMP(),c=$("#mCorte").value,r=$("#mReligar").value,d=$("#mData").value,f=$("#mDataFim").value;let why="";
+  if(S.mModo==="feriado"){if(!d||!f||!r)why="Informe as datas e o horário de religar.";else if(d<hoje())why="A data inicial já passou.";else if(f<d)why="A data final precisa ser igual ou depois da inicial.";else if(diasEntre(d,f)>7)why="Feriado de no máximo 7 dias seguidos.";else if(!n)why="Escolha onde aplicar.";}
+  else if(!d||!c)why="Informe o dia e o horário de desligar.";else if(r<=c)why="O horário de religar precisa ser depois do desligar.";else if(!n)why="Escolha onde aplicar.";
   $("#mWhy").textContent=why;$("#btnMP").disabled=!!why;$("#mCost").textContent=n?`${n*2} chamadas`:"";}
 $("#btnMP").onclick=e=>busy(e.target.closest("button"),async()=>mostrarPlano(await call("meio_periodo_planejar",S.edit
-  ?{editar_mp_id:S.edit.id,data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,nome:$("#mNome").value.trim()||null,desligar_no_corte:$("#mOff").checked}
-  :{data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,escopo:S.escopo,alvo:S.escopo==="todas"?null:[...S.mAlvo],nome:$("#mNome").value.trim()||"Meio período",desligar_no_corte:$("#mOff").checked})));
+  ?{editar_mp_id:S.edit.id,data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,nome:$("#mNome").value.trim()||null,desligar_no_corte:$("#mOff").checked,...(S.mModo==="feriado"?{data_fim:$("#mDataFim").value}:{})}
+  :{data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,escopo:S.escopo,alvo:S.escopo==="todas"?null:[...S.mAlvo],nome:$("#mNome").value.trim()||TXT_MODO[S.mModo].nome,desligar_no_corte:$("#mOff").checked,...(S.mModo==="feriado"?{modo:"feriado",data_fim:$("#mDataFim").value}:{})})));
 function editarMP(m){S.edit=m;
   if(!m){$("#mEditInfo").hidden=true;$("#mOnde").hidden=false;$("#btnMP").firstChild.textContent="Ver prévia ";mCheck();return;}
-  $("#mNome").value=m.nome;$("#mData").value=m.data;$("#mCorte").value=m.corte;$("#mReligar").value=m.religar;$("#mOff").checked=m.desligar_no_corte!==false;
-  $("#mOnde").hidden=true;$("#mEditInfo").innerHTML=`<b>Editando ${esc(m.nome)} de ${esc(dm(m.data))}</b><span>${Object.keys(m.lojas).length} loja(s). Para trocar as lojas, cancele e programe de novo.</span><div class="acts"><button type="button" class="btn btn--sm" id="mSair">Sair da edição</button></div>`;
+  setModo(m.modo==="feriado"?"feriado":"meio_periodo",true);
+  $("#mNome").value=m.nome;$("#mData").value=m.data;$("#mDataFim").value=m.data_fim||m.data;$("#mCorte").value=m.modo==="feriado"?"14:00":m.corte;$("#mReligar").value=m.religar;$("#mOff").checked=m.desligar_no_corte!==false;
+  $("#mOnde").hidden=true;$("#mEditInfo").innerHTML=`<b>Editando ${m.modo==="feriado"?"feriado":"meio período"} ${esc(m.nome)} de ${esc(periodoMP(m))}</b><span>${Object.keys(m.lojas).length} loja(s). Para trocar as lojas, cancele e programe de novo.</span><div class="acts"><button type="button" class="btn btn--sm" id="mSair">Sair da edição</button></div>`;
   $("#mEditInfo").hidden=false;$("#mSair").onclick=()=>editarMP(null);$("#btnMP").firstChild.textContent="Ver prévia da edição ";mCheck();$("#mNome").scrollIntoView({behavior:"smooth",block:"center"});}
+function periodoMP(m){const f=m.data_fim||m.data;return f!==m.data?`${dm(m.data)} a ${dm(f)}`:dm(m.data);}
+function quandoMP(m){return m.modo==="feriado"?`Dia todo, pausa às ${m.desativa_as||"00:00"}, religa às ${m.religar} de ${dm(m.data_fim||m.data)}`:`Desliga às ${m.corte}, religa às ${m.religar}`;}
 async function loadMP(){try{const ms=await call("meio_periodo_listar");S.mps=ms;
   const sit={programado:["tag--warn","Programado"],em_andamento:["tag--crit","Com pendência"],concluido:["tag--ok","Concluído"],cancelado:["","Cancelado"]};
   $("#mpLista").innerHTML=ms.length?ms.map(m=>{const[cl,tx]=sit[m.status]||["",m.status],ativo=["programado","em_andamento"].includes(m.status);
-    return `<div class="mpitem"><span class="mpitem__ic">${esc(dm(m.data))}</span><div><div class="mpitem__n">${esc(m.nome)}</div>
-      <div class="sm muted">Desliga às ${esc(m.corte)}, religa às ${esc(m.religar)}, ${Object.keys(m.lojas).length} loja(s)</div><div class="sm muted">Programado por ${esc(m.criado_por_nome||m.criado_por||"não registrado")}${m.editado_por?`, editado por ${esc(m.editado_por_nome||m.editado_por)}`:""}${m.encerrado_por&&m.status==="cancelado"?`, cancelado por ${esc(m.encerrado_por_nome||m.encerrado_por)}`:""}</div><span class="tag ${m.precisa_conferir?"tag--crit":cl}">${m.precisa_conferir?"Aguardando conferência":tx}</span>
+    return `<div class="mpitem"><span class="mpitem__ic">${esc(dm(m.data))}</span><div><div class="mpitem__n">${esc(m.nome)} <span class="tag">${m.modo==="feriado"?"Feriado":"Meio período"}</span></div>
+      <div class="sm muted">${m.modo==="feriado"&&(m.data_fim||m.data)!==m.data?`De ${esc(periodoMP(m))}. `:""}${esc(quandoMP(m))}, ${Object.keys(m.lojas).length} loja(s)</div><div class="sm muted">Programado por ${esc(m.criado_por_nome||m.criado_por||"não registrado")}${m.editado_por?`, editado por ${esc(m.editado_por_nome||m.editado_por)}`:""}${m.encerrado_por&&m.status==="cancelado"?`, cancelado por ${esc(m.encerrado_por_nome||m.encerrado_por)}`:""}</div><span class="tag ${m.precisa_conferir?"tag--crit":cl}">${m.precisa_conferir?"Aguardando conferência":tx}</span>
       ${ativo?`<div class="row">${m.status==="programado"&&!m.precisa_conferir?`<button type="button" class="btn btn--sm" data-edit="${esc(m.id)}">Editar</button>`:""}<button type="button" class="btn btn--sm btn--danger" data-cancel="${esc(m.id)}">Cancelar</button></div>`:""}</div></div>`;}).join("")
-    :`<div class="empty">Nenhum meio período programado.</div>`;
+    :`<div class="empty">Nenhum meio período ou feriado programado.</div>`;
   const pend=ms.filter(m=>m.precisa_conferir).length;
-  $("#pageBanner").innerHTML=pend?`<div class="banner banner--warn"><b>${pend} meio período aguardando conferência</b><span>O horário de religar já passou. A conferência religa o que faltou e limpa a Tuya.</span><div class="acts"><button type="button" class="btn btn--sm" id="bConf">Conferir agora</button></div></div>`:$("#pageBanner").innerHTML.replace(/<div class="banner banner--warn"><b>\d+ meio período aguardando[\s\S]*?<\/div><\/div>/,"");
+  $("#pageBanner").innerHTML=pend?`<div class="banner banner--warn"><b>${pend} meio período ou feriado aguardando conferência</b><span>O horário de religar já passou. A conferência religa o que faltou e limpa a Tuya.</span><div class="acts"><button type="button" class="btn btn--sm" id="bConf">Conferir agora</button></div></div>`:$("#pageBanner").innerHTML.replace(/<div class="banner banner--warn"><b>\d+ meio período ou feriado aguardando[\s\S]*?<\/div><\/div>/,"");
   $("#bConf")&&($("#bConf").onclick=e=>conferir(e.target));
  }catch(e){$("#mpLista").innerHTML=`<div class="empty why">${esc(msgErro(e))}</div>`;}}
 $("#mpLista").addEventListener("click",e=>{const ed=e.target.closest("[data-edit]");if(ed)return editarMP(S.mps.find(m=>m.id===ed.dataset.edit));
   const b=e.target.closest("[data-cancel]");if(b)busy(b,async()=>mostrarPlano(await call("meio_periodo_cancelar",{mp_id:b.dataset.cancel})));});
 async function conferir(btn){await busy(btn,async()=>{const r=await call("meio_periodo_conferir"),n=r.conferidos.length,ruins=r.conferidos.filter(x=>!x.ok).length;
-  toast(n?`Conferência feita em ${n} meio período(s)${ruins?`, ${ruins} com pendência`:""}`:"Nada para conferir agora",ruins>0);await loadMP();await carregar(false);});}
+  toast(n?`Conferência feita em ${n} programação(ões)${ruins?`, ${ruins} com pendência`:""}`:"Nada para conferir agora",ruins>0);await loadMP();await carregar(false);});}
 $("#btnConferir").onclick=e=>conferir(e.target);
 
 /* ---------- histórico */
@@ -551,6 +571,10 @@ function regua(it,corte,religar){
 function tabela(cab,linhas,nc){return `<div style="overflow-x:auto"><table class="tb stack"><thead><tr>${cab.map((c,i)=>`<th class="${nc.includes(i)?"num":""}">${esc(c)}</th>`).join("")}</tr></thead><tbody>${linhas.map(l=>`<tr>${l.map((v,i)=>`<td class="${nc.includes(i)?"num":""}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;}
 function corpo(p){
   const bloq=(p.bloqueadas||[]).length?`<div class="banner banner--warn"><b>${p.bloqueadas.length} loja(s) ficam de fora</b><ul class="plain">${p.bloqueadas.slice(0,12).map(b=>`<li>${esc(b.loja)}: ${esc(b.motivo)}</li>`).join("")}</ul></div>`:"";
+  if(/meio_periodo/.test(p.tipo)&&p.tipo!=="cancelar_meio_periodo"&&p.modo==="feriado")return bloq+`<div class="banner banner--ok"><b>Feriado de ${esc(periodoMP(p))}</b><span>A Tuya pausa os acionamentos às ${esc(p.desativa_as)} de ${esc(dm(p.data))}${p.desligar_no_corte!==false?" e desliga as máquinas":""}. Ela mesma religa às ${esc(p.religar)} de ${esc(dm(p.data_fim))}.${p.desativa_as!=="00:00"?" Começa hoje: o horário da pausa é recalculado quando você confirmar.":""}</span></div>`+
+    p.itens.map(it=>`<div class="mpcard"><div class="row" style="justify-content:space-between"><b>${esc(it.loja)}</b><span class="sm muted">${it.cena_off?"desliga com "+esc(it.cena_off.nome):"sem desligar no início"}</span></div>
+      <div class="sm">${it.pausar.length?`<b>Pausa ${it.pausar.length}:</b> ${it.pausar.map(a=>`${esc(a.nome)} <span class="muted">(${esc(a.motivo)})</span>`).join("; ")}`:"Nenhum acionamento nesses dias; só desliga."}</div>
+      <details class="sm"><summary class="muted">Continuam como estão (${it.continuam.length})</summary><ul class="plain">${it.continuam.map(a=>`<li>${esc(a.nome)} <span class="muted">(${esc(a.motivo)})</span></li>`).join("")}</ul></details></div>`).join("");
   if(/meio_periodo/.test(p.tipo)&&p.tipo!=="cancelar_meio_periodo")return bloq+`<div class="legend"><span><i style="background:var(--navy-2)"></i>roda normal</span><span><i style="background:var(--off)"></i>pausada no dia</span><span>Pausa às ${esc(p.desativa_as)}, desliga às ${esc(p.corte)}, a Tuya religa às ${esc(p.religar)}</span></div>`+
     p.itens.map(it=>`<div class="mpcard"><div class="row" style="justify-content:space-between"><b>${esc(it.loja)}</b><span class="sm muted">${it.cena_off?"desliga com "+esc(it.cena_off.nome):"sem desligar no horário"}</span></div>${regua(it,p.corte,p.religar)}
       <div class="sm">${it.pausar.length?`<b>Pausa ${it.pausar.length}:</b> ${it.pausar.map(a=>`${esc(a.nome)} <span class="muted">(${esc(a.motivo)})</span>`).join("; ")}`:"Nada para pausar depois do horário; só desliga."}</div>
@@ -562,7 +586,7 @@ function corpo(p){
     (p.total_itens>p.itens.length?`<p class="sm muted" style="margin:0">Mostrando ${p.itens.length} de ${p.total_itens}. Todas entram.</p>`:"");
 }
 function rotulo(p){const n=p.total_itens??p.itens.length;return{automacoes:`${p.acao==="ligar"?"Ligar":"Desligar"} ${n} automação(ões)`,desfazer_automacoes:`Desfazer: voltar ${n}`,cenas:`Gravar ${n} cena(s) ${p.perfil}`,
-  desfazer_cenas:`Desfazer: voltar ${n} cena(s)`,meio_periodo:`Programar em ${n} loja(s)`,editar_meio_periodo:`Salvar edição em ${n} loja(s)`,cancelar_meio_periodo:`Cancelar em ${n} loja(s)`}[p.tipo]||"Confirmar";}
+  desfazer_cenas:`Desfazer: voltar ${n} cena(s)`,meio_periodo:p.modo==="feriado"?`Programar feriado em ${n} loja(s)`:`Programar em ${n} loja(s)`,editar_meio_periodo:`Salvar edição em ${n} loja(s)`,cancelar_meio_periodo:`Cancelar em ${n} loja(s)`}[p.tipo]||"Confirmar";}
 function fecharSheet(){$("#sheet").hidden=true;S.plano=null;}
 function mostrarPlano(p){S.plano=p;
   $("#plano").innerHTML=`<div class="sheet__head"><div><h2 id="sheetT">${esc(p.resumo)}</h2><div class="sm muted">Prévia: nada mudou ainda. Vale até ${esc(p.expira_em.slice(11,16))}, cerca de ${fmt(p.chamadas_estimadas)} chamadas.</div></div><button class="x" id="pX" type="button" aria-label="Fechar">×</button></div>
@@ -610,7 +634,7 @@ function mostrarLogin(){$("#login").hidden=false;S.pronto=false;tab();$$("#btnSy
 /* ---------- estado da tela: sobrevive a troca de aba, de loja e a recarregar a página (só neste navegador) */
 function salvar(){mem.set("estado",{pend:[...S.pend.values()],uf:S.uf,q:$("#qLoja").value,acao:S.acao,tipo:S.tipo,qNome:$("#qNome").value,bulk:!$("#bulk").hidden,
   perfil:S.perfil,temp:S.temp,tempOn:$("#cTempOn").checked,vento:S.vento,cSel:[...S.cSel],escopo:S.escopo,mAlvo:[...S.mAlvo],
-  m:{nome:$("#mNome").value,data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,off:$("#mOff").checked},salvoEm:Date.now()});}
+  m:{modo:S.mModo,nome:$("#mNome").value,data:$("#mData").value,fim:$("#mDataFim").value,corte:$("#mCorte").value,religar:$("#mReligar").value,off:$("#mOff").checked},salvoEm:Date.now()});}
 function setSeg(sel,v){$$(sel+" button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===v));}
 function restaurar(){const e=mem.get("estado",null);if(!e)return;
   if(Date.now()-(e.salvoEm||0)>7*864e5){mem.set("estado",null);return;}  // mais de 7 dias: começa limpo
@@ -619,7 +643,7 @@ function restaurar(){const e=mem.get("estado",null);if(!e)return;
   $("#qNome").value=e.qNome||"";$("#bulk").hidden=!e.bulk;
   S.perfil=e.perfil||"T-HIGH";S.temp=e.temp||24;$("#cTempOn").checked=e.tempOn!==false;S.vento=e.vento??"";setSeg("#segVento",S.vento);(e.cSel||[]).forEach(x=>S.cSel.add(x));
   S.escopo=e.escopo||"loja";setSeg("#segEscopo",S.escopo);(e.mAlvo||[]).forEach(x=>S.mAlvo.add(x));
-  if(e.m){$("#mNome").value=e.m.nome||"Meio período";if(e.m.data&&e.m.data>=hoje())$("#mData").value=e.m.data;$("#mCorte").value=e.m.corte||"14:00";$("#mReligar").value=e.m.religar||"23:50";$("#mOff").checked=e.m.off!==false;}
+  if(e.m){if(e.m.modo==="feriado")setModo("feriado",true);$("#mNome").value=e.m.nome||TXT_MODO[S.mModo].nome;if(e.m.data&&e.m.data>=hoje())$("#mData").value=e.m.data;if(e.m.fim&&e.m.fim>=$("#mData").value)$("#mDataFim").value=e.m.fim;$("#mCorte").value=e.m.corte||"14:00";$("#mReligar").value=e.m.religar||"23:50";$("#mOff").checked=e.m.off!==false;}
   if(!location.hash&&mem.get("aba",""))history.replaceState(null,"","#"+mem.get("aba",""));
 }
 function hoje(){const d=new Date();return`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;}

@@ -334,13 +334,38 @@ class Servico:
         for mp in self.db.ler("meio_periodo", []):
             if mp["status"] in ("programado", "em_andamento"):
                 for hid, info in mp["lojas"].items():
-                    out[hid].append({"id": mp["id"], "data": mp["data"], "corte": mp["corte"],
+                    out[hid].append({"id": mp["id"], "data": mp["data"], "data_fim": mp.get("data_fim") or mp["data"],
+                                     "modo": mp.get("modo", "meio_periodo"), "corte": mp["corte"],
                                      "religar": mp["religar"], "nome": mp["nome"], "pausadas": len(info["pausadas"])})
         return out
 
+    @staticmethod
+    def _dias_mp(m: dict) -> set[str]:
+        ini = date.fromisoformat(m["data"])
+        return {d.isoformat() for d in D.dias_entre(ini, date.fromisoformat(m.get("data_fim") or m["data"]))}
+
+    @staticmethod
+    def _rotulo_mp(m: dict) -> str:
+        return "feriado" if m.get("modo") == "feriado" else "meio período"
+
+    def _conflito_dias(self, l: dict, hid: str, dias: list[str], mvp: dict, ja: dict, ignorar: str | None = None) -> str | None:
+        """Motivo de bloqueio por calendário: feriado do outro sistema, loja em feriado lá agora, ou outro programado aqui."""
+        for d in dias:
+            if any(f.get("data") == d and self._feriado_vale(f, l) for f in mvp.get("feriados", [])):
+                return f"{d[8:10]}/{d[5:7]} já é feriado no calendário do outro sistema"
+        if self.agora().date().isoformat() in dias and (mvp.get("feriado_lojas", {}).get(hid) or {}).get("desativadas"):
+            return "loja está em feriado agora no outro sistema"
+        for m in ja.get(hid, []):
+            if m["id"] != ignorar and self._dias_mp(m) & set(dias):
+                return f"já existe {self._rotulo_mp(m)} ({m['nome']}) nesta loja nesse período"
+        return None
+
     async def planejar_meio_periodo(self, data: str, corte: str, escopo: str = "loja",
                                     alvo: str | list | None = None, nome: str = "Meio período",
-                                    religar: str = D.RELIGAR_PADRAO, desligar_no_corte: bool = True) -> dict:
+                                    religar: str = D.RELIGAR_PADRAO, desligar_no_corte: bool = True,
+                                    modo: str = "meio_periodo", data_fim: str = "") -> dict:
+        if modo == "feriado":
+            return await self._planejar_feriado(data, data_fim or data, escopo, alvo, nome, religar, desligar_no_corte)
         dia = date.fromisoformat(data)
         corte, religar = D.hhmm(D.minutos(corte)), D.hhmm(D.minutos(religar))
         D.validar_meio_periodo(dia, corte, religar, self.agora())
@@ -349,13 +374,7 @@ class Servico:
         itens, bloqueadas = [], []
         for l in self._lojas_escopo(escopo, alvo):
             hid = str(l["home_id"])
-            motivo = self._bloqueio(l)
-            if not motivo and any(f.get("data") == data and self._feriado_vale(f, l) for f in mvp.get("feriados", [])):
-                motivo = "dia já é feriado completo no calendário de feriados"
-            if not motivo and dia == self.agora().date() and (mvp.get("feriado_lojas", {}).get(hid) or {}).get("desativadas"):
-                motivo = "loja está em feriado agora"
-            if not motivo and any(m["data"] == data for m in ja.get(hid, [])):
-                motivo = "já existe meio período programado para esta loja neste dia"
+            motivo = self._bloqueio(l) or self._conflito_dias(l, hid, [data], mvp, ja)
             if motivo:
                 bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
                 continue
@@ -390,13 +409,48 @@ class Servico:
                        "alvo": alvo, "desativa_as": D.horario_desativar(corte), "bloqueadas": bloqueadas,
                        "desligar_no_corte": desligar_no_corte})
 
-    async def _analisar_loja_mp(self, hid: str, dia: date, corte: str, desligar_no_corte: bool) -> dict:
+    async def _planejar_feriado(self, data: str, data_fim: str, escopo: str, alvo, nome: str, religar: str,
+                                desligar: bool) -> dict:
+        ini, fim = date.fromisoformat(data), date.fromisoformat(data_fim)
+        religar = D.hhmm(D.minutos(religar))
+        nome = (nome or "").strip() or "Feriado"
+        pausa = D.validar_feriado(ini, fim, religar, self.agora())
+        dias = [d.isoformat() for d in D.dias_entre(ini, fim)]
+        mvp, ja = self._feriados_mvp(), self._mps_ativos_por_loja()
+        itens, bloqueadas = [], []
+        for l in self._lojas_escopo(escopo, alvo):
+            hid = str(l["home_id"])
+            motivo = self._bloqueio(l) or self._conflito_dias(l, hid, dias, mvp, ja)
+            if not motivo:
+                try:
+                    an = await self._analisar_loja_mp(hid, ini, None, desligar, dias=D.dias_entre(ini, fim))
+                except Exception as ex:  # noqa: BLE001
+                    motivo = f"erro ao ler a Tuya: {_erro(ex)}"
+            if not motivo and desligar and not an["cena_off"]:
+                motivo = "loja sem cena de desligar (T-OFF/OFF)"
+            if not motivo and not an["pausar"] and not an["cena_off"]:
+                motivo = "nenhum acionamento nos dias do feriado"
+            if motivo:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
+                continue
+            itens.append({"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "fuso": l.get("fuso"), **an})
+        if not itens:
+            raise ValueError("Nenhuma loja a programar. " + "; ".join(f"{b['loja']}: {b['motivo']}" for b in bloqueadas[:8]))
+        periodo = f"{ini:%d/%m}" + (f" a {fim:%d/%m}" if fim != ini else "")
+        return self._novo_plano(
+            "meio_periodo", f"Feriado {nome}: {periodo}, pausa {pausa}, religa {religar} em {len(itens)} loja(s)", itens,
+            sum(4 if i["pausar"] else 2 for i in itens),
+            {"modo": "feriado", "data": data, "data_fim": data_fim, "corte": "00:00", "religar": religar, "nome": nome,
+             "escopo": escopo, "alvo": alvo, "desativa_as": pausa, "bloqueadas": bloqueadas, "desligar_no_corte": desligar})
+
+    async def _analisar_loja_mp(self, hid: str, dia: date, corte: str | None, desligar_no_corte: bool,
+                                dias: list[date] | None = None) -> dict:
         auts, cenas = await self._medir(asyncio.gather(self.gw.automacoes(hid), self.gw.cenas(hid)))
         por_id = {c.get("scene_id") or c.get("id"): c for c in cenas}
         pausar, continuam = [], []
         for a in auts:
             r = D.resumo_automacao(a, por_id)
-            vai, porque = D.decidir_meio_periodo(r, dia, corte)
+            vai, porque = D.decidir_feriado(r, dias) if dias else D.decidir_meio_periodo(r, dia, corte)
             (pausar if vai else continuam).append({"id": r["id"], "nome": r["nome"], "motivo": porque,
                                                     "horarios": [h["time"] for h in r["horarios"]]})
         off = D.cena_desligar(cenas) if desligar_no_corte else None
@@ -411,12 +465,14 @@ class Servico:
 
     async def planejar_editar_meio_periodo(self, mp_id: str, data: str | None = None, corte: str | None = None,
                                            religar: str | None = None, nome: str | None = None,
-                                           desligar_no_corte: bool | None = None) -> dict:
+                                           desligar_no_corte: bool | None = None, data_fim: str | None = None) -> dict:
         """Muda dia, corte, horário de religar, nome ou o disparo de desligar de um meio período ainda não iniciado.
         As lojas continuam as mesmas (para mudar lojas: cancelar e programar de novo)."""
         mp = self._mp(mp_id)
         if mp["status"] != "programado":
-            raise ValueError("Só dá para editar um meio período programado.")
+            raise ValueError(f"Só dá para editar um {self._rotulo_mp(mp)} programado.")
+        if mp.get("modo") == "feriado":
+            return await self._planejar_editar_feriado(mp, data, data_fim, religar, nome, desligar_no_corte)
         inicio = datetime.combine(date.fromisoformat(mp["data"]), datetime.min.time()) + \
             timedelta(minutes=D.minutos(mp["desativa_as"]))
         if self.agora() >= inicio - timedelta(minutes=2):
@@ -437,8 +493,9 @@ class Servico:
             if not motivo and data != mp["data"] and any(
                     f.get("data") == data and self._feriado_vale(f, l) for f in mvp.get("feriados", [])):
                 motivo = "o novo dia já é feriado completo no calendário de feriados"
-            if not motivo and any(m["data"] == data for m in outros.get(hid, [])):
-                motivo = "já existe outro meio período para esta loja nesse dia"
+            if not motivo:
+                motivo = next((f"já existe {self._rotulo_mp(m)} ({m['nome']}) nesta loja nesse dia"
+                               for m in outros.get(hid, []) if data in self._dias_mp(m)), None)
             if motivo:
                 bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
                 continue
@@ -462,19 +519,79 @@ class Servico:
             {"mp_id": mp_id, "data": data, "corte": corte, "religar": religar, "nome": nome,
              "desativa_as": D.horario_desativar(corte), "desligar_no_corte": desl, "bloqueadas": []})
 
+    async def _planejar_editar_feriado(self, mp: dict, data, data_fim, religar, nome, desligar) -> dict:
+        inicio = datetime.combine(date.fromisoformat(mp["data"]), datetime.min.time()) + \
+            timedelta(minutes=D.minutos(mp["desativa_as"]))
+        if self.agora() >= inicio - timedelta(minutes=2):
+            raise ValueError("Este feriado já começou (ou começa em menos de 2 min). Use cancelar.")
+        data = data or mp["data"]
+        data_fim = data_fim or (mp.get("data_fim") if data == mp["data"] else None) or data
+        ini, fim = date.fromisoformat(data), date.fromisoformat(data_fim)
+        religar = D.hhmm(D.minutos(religar or mp["religar"]))
+        nome = (nome or mp["nome"]).strip()
+        desl = mp.get("desligar_no_corte", True) if desligar is None else desligar
+        pausa = D.validar_feriado(ini, fim, religar, self.agora())
+        dias = [d.isoformat() for d in D.dias_entre(ini, fim)]
+        mvp, ja = self._feriados_mvp(), self._mps_ativos_por_loja()
+        itens, bloqueadas = [], []
+        for hid in mp["lojas"]:
+            l = self.loja(hid)
+            motivo = self._bloqueio(l) or self._conflito_dias(l, hid, dias, mvp, ja, ignorar=mp["id"])
+            if not motivo:
+                try:
+                    an = await self._analisar_loja_mp(hid, ini, None, desl, dias=D.dias_entre(ini, fim))
+                except Exception as ex:  # noqa: BLE001
+                    motivo = f"erro ao ler a Tuya: {_erro(ex)}"
+            if not motivo and desl and not an["cena_off"]:
+                motivo = "loja sem cena de desligar (T-OFF/OFF)"
+            if motivo:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
+                continue
+            itens.append({"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "fuso": l.get("fuso"), **an})
+        if bloqueadas:
+            raise ValueError("Não dá para editar em todas as lojas. " + "; ".join(
+                f"{b['loja']}: {b['motivo']}" for b in bloqueadas[:8]) + ". Cancele e programe de novo.")
+        periodo = f"{ini:%d/%m}" + (f" a {fim:%d/%m}" if fim != ini else "")
+        return self._novo_plano(
+            "editar_meio_periodo", f"editar feriado {nome}: {periodo}, pausa {pausa}, religa {religar} em {len(itens)} loja(s)",
+            itens, sum(6 for _ in itens),
+            {"mp_id": mp["id"], "modo": "feriado", "data": data, "data_fim": data_fim, "corte": "00:00",
+             "religar": religar, "nome": nome, "desativa_as": pausa, "desligar_no_corte": desl, "bloqueadas": []})
+
+    def _mec(self, p: dict, pref: str, tem_ids: bool) -> dict:
+        """Nomes, dias e horário das cenas/automações do mecanismo (meio período ou feriado)."""
+        ini = date.fromisoformat(p["data"])
+        fim = date.fromisoformat(p.get("data_fim") or p["data"])
+        if p.get("modo") == "feriado":
+            rot = f"{ini:%d/%m}" + (f"-{fim:%d/%m}" if fim != ini else "")
+            base, hora = "FERIADO-LOTE", p["desativa_as"]
+        else:
+            rot, base = f"{ini:%d/%m}", "MEIO-PERIODO"
+            hora = D.horario_desativar(p["corte"]) if tem_ids else p["corte"]
+        return {"ini": ini, "fim": fim, "hora": hora, "cena": f"{pref}.{base} {rot}", "cena_fim": f"{pref}.{base}-FIM {rot}",
+                "auto": f"{pref}.{base} {rot} {hora}", "auto_fim": f"{pref}.{base}-FIM {rot} {p['religar']}"}
+
+    def _validar_exec(self, p: dict) -> None:
+        """Revalida na hora de executar. Feriado que começa hoje recalcula o horário da pausa."""
+        if p.get("modo") == "feriado":
+            p["desativa_as"] = D.validar_feriado(date.fromisoformat(p["data"]), date.fromisoformat(p["data_fim"]),
+                                                 p["religar"], self.agora())
+        else:
+            D.validar_meio_periodo(date.fromisoformat(p["data"]), p["corte"], p["religar"], self.agora())
+
     def planejar_cancelar_meio_periodo(self, mp_id: str) -> dict:
         mp = next((m for m in self.db.ler("meio_periodo", []) if m["id"] == mp_id), None)
         if not mp or mp["status"] not in ("programado", "em_andamento"):
-            raise ValueError("Meio período não encontrado ou já encerrado.")
+            raise ValueError("Meio período ou feriado não encontrado, ou já encerrado.")
         itens = [{"home_id": hid, **info} for hid, info in mp["lojas"].items()]
-        return self._novo_plano("cancelar_meio_periodo", f"cancelar {mp['nome']} de {mp['data']}", itens,
+        return self._novo_plano("cancelar_meio_periodo", f"cancelar {self._rotulo_mp(mp)} {mp['nome']} de {mp['data']}", itens,
                                 sum(5 + len(i["pausadas"]) for i in itens), {"mp_id": mp_id})
 
     def listar_meio_periodo(self) -> list[dict]:
         agora = self.agora()
         out = []
         for mp in self.db.ler("meio_periodo", []):
-            fim = datetime.combine(date.fromisoformat(mp["data"]), datetime.min.time()) + \
+            fim = datetime.combine(date.fromisoformat(mp.get("data_fim") or mp["data"]), datetime.min.time()) + \
                 timedelta(minutes=D.minutos(mp["religar"]) + 5)
             out.append({**mp, "precisa_conferir": mp["status"] in ("programado", "em_andamento") and agora >= fim})
         return out
@@ -664,9 +781,7 @@ class Servico:
         return {"ok": not falhas, "lote_id": lote_id, "feitos": feitos, "pulados": 0, "falhas": falhas}
 
     async def _exec_meio_periodo(self, p: dict) -> dict:
-        dia = date.fromisoformat(p["data"])
-        D.validar_meio_periodo(dia, p["corte"], p["religar"], self.agora())
-        rot = f"{dia:%d/%m}"
+        self._validar_exec(p)
         lojas_ok, falhas = {}, []
         for it in p["itens"]:
             hid = it["home_id"]
@@ -681,19 +796,18 @@ class Servico:
                 try:
                     reg = {"pausadas": ids, "nomes": [a["nome"] for a in it["pausar"]], "loja": it["loja"],
                            "cena_id": None, "auto_id": None, "cena_fim_id": None, "auto_fim_id": None}
+                    m = self._mec(p, pref, bool(ids))
                     if ids:  # 1) a Tuya já sabe religar ANTES de existir qualquer desativação
-                        reg["cena_fim_id"] = await self.gw.criar_cena(hid, f"{pref}.MEIO-PERIODO-FIM {rot}",
-                                                                     D.regras("ruleEnable", ids))
+                        reg["cena_fim_id"] = await self.gw.criar_cena(hid, m["cena_fim"], D.regras("ruleEnable", ids))
                         criados.append(("cena", reg["cena_fim_id"]))
                         reg["auto_fim_id"] = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
-                            f"{pref}.MEIO-PERIODO-FIM {rot} {p['religar']}", dia, p["religar"], fuso, reg["cena_fim_id"]))
+                            m["auto_fim"], m["fim"], p["religar"], fuso, reg["cena_fim_id"]))
                         criados.append(("auto", reg["auto_fim_id"]))
                     off = (it.get("cena_off") or {}).get("id")
-                    reg["cena_id"] = await self.gw.criar_cena(hid, f"{pref}.MEIO-PERIODO {rot}", D.acoes_corte(ids, off))
+                    reg["cena_id"] = await self.gw.criar_cena(hid, m["cena"], D.acoes_corte(ids, off))
                     criados.append(("cena", reg["cena_id"]))
-                    hora = D.horario_desativar(p["corte"]) if ids else p["corte"]
                     reg["auto_id"] = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
-                        f"{pref}.MEIO-PERIODO {rot} {p['corte']}", dia, hora, fuso, reg["cena_id"]))
+                        m["auto"], m["ini"], m["hora"], fuso, reg["cena_id"]))
                     criados.append(("auto", reg["auto_id"]))
                     lojas_ok[hid] = reg
                 except Exception as ex:  # noqa: BLE001  -> desfaz o que foi criado nesta loja
@@ -705,8 +819,10 @@ class Servico:
                             pass
         mp_id = None
         if lojas_ok:
-            mp_id = f"MP{self.agora():%Y%m%d%H%M%S}"
-            mp = {"id": mp_id, "nome": p["nome"], "data": p["data"], "corte": p["corte"], "religar": p["religar"],
+            feriado = p.get("modo") == "feriado"
+            mp_id = f"{'FE' if feriado else 'MP'}{self.agora():%Y%m%d%H%M%S}"
+            mp = {"id": mp_id, "modo": p.get("modo", "meio_periodo"), "nome": p["nome"], "data": p["data"],
+                  "data_fim": p.get("data_fim") or p["data"], "corte": p["corte"], "religar": p["religar"],
                   "desativa_as": p["desativa_as"], "escopo": p["escopo"], "alvo": p["alvo"], "status": "programado",
                   "desligar_no_corte": p.get("desligar_no_corte", True),
                   "criado_em": self.agora().isoformat(timespec="seconds"), "lojas": lojas_ok,
@@ -721,10 +837,8 @@ class Servico:
         Ordem segura: a religação nova fica pronta antes do novo corte."""
         mp = self._mp(p["mp_id"])
         if mp["status"] != "programado":
-            raise ValueError("Meio período não está mais programado.")
-        dia = date.fromisoformat(p["data"])
-        D.validar_meio_periodo(dia, p["corte"], p["religar"], self.agora())
-        rot = f"{dia:%d/%m}"
+            raise ValueError(f"{self._rotulo_mp(mp).capitalize()} não está mais programado.")
+        self._validar_exec(p)
         novas, falhas = {}, []
         for it in p["itens"]:
             hid = it["home_id"]
@@ -734,14 +848,14 @@ class Servico:
             ids = [a["id"] for a in it["pausar"]]
             async with self.db.trava(f"loja:{hid}"):
                 try:
+                    m = self._mec(p, pref, bool(ids))
                     if ids:
-                        nome_fim = f"{pref}.MEIO-PERIODO-FIM {rot}"
                         if info.get("cena_fim_id"):
-                            await self.gw.gravar_cena(hid, info["cena_fim_id"], nome_fim, D.regras("ruleEnable", ids))
+                            await self.gw.gravar_cena(hid, info["cena_fim_id"], m["cena_fim"], D.regras("ruleEnable", ids))
                         else:
-                            info["cena_fim_id"] = await self.gw.criar_cena(hid, nome_fim, D.regras("ruleEnable", ids))
+                            info["cena_fim_id"] = await self.gw.criar_cena(hid, m["cena_fim"], D.regras("ruleEnable", ids))
                         novo_fim = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
-                            f"{pref}.MEIO-PERIODO-FIM {rot} {p['religar']}", dia, p["religar"], fuso, info["cena_fim_id"]))
+                            m["auto_fim"], m["fim"], p["religar"], fuso, info["cena_fim_id"]))
                         if info.get("auto_fim_id"):
                             await self._apagar_quieto(self.gw.apagar_automacao, hid, info["auto_fim_id"])
                         info["auto_fim_id"] = novo_fim
@@ -751,10 +865,9 @@ class Servico:
                                 await self._apagar_quieto(fn, hid, info[chave])
                                 info[chave] = None
                     off = (it.get("cena_off") or {}).get("id")
-                    await self.gw.gravar_cena(hid, info["cena_id"], f"{pref}.MEIO-PERIODO {rot}", D.acoes_corte(ids, off))
-                    hora = D.horario_desativar(p["corte"]) if ids else p["corte"]
+                    await self.gw.gravar_cena(hid, info["cena_id"], m["cena"], D.acoes_corte(ids, off))
                     novo = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
-                        f"{pref}.MEIO-PERIODO {rot} {p['corte']}", dia, hora, fuso, info["cena_id"]))
+                        m["auto"], m["ini"], m["hora"], fuso, info["cena_id"]))
                     await self._apagar_quieto(self.gw.apagar_automacao, hid, info["auto_id"])
                     info["auto_id"] = novo
                     info.update(pausadas=ids, nomes=[a["nome"] for a in it["pausar"]])
@@ -767,6 +880,7 @@ class Servico:
                 if m["id"] == mp["id"]:
                     m["lojas"].update(novas)
                     m.update({k: p[k] for k in ("data", "corte", "religar", "nome", "desativa_as", "desligar_no_corte")})
+                    m["data_fim"] = p.get("data_fim") or p["data"]
                     m["editado_em"] = self.agora().isoformat(timespec="seconds")
                     m["editado_por"], m["editado_por_nome"] = self.usuario, self.usuario_nome
             return ms
