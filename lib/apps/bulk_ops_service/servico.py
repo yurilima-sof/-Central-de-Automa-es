@@ -1,0 +1,865 @@
+"""Casos de uso (camada de aplicação). Todo lote segue: planejar -> confirmar (código) -> executar -> conferir.
+
+Planos não alteram nada na Tuya. Executar exige o código do plano (vale 15 min) e grava antes uma
+foto do estado anterior, usada pelo desfazer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import secrets
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from typing import Any, Callable
+
+from . import dominio as D
+from .armazem import Armazem
+from .config import Config
+
+VALIDADE_PLANO_MIN = 15
+TIPOS = ("acionamento", "desligamento", "vazamento", "sistema")
+
+
+def _erro(ex: Exception) -> str:
+    return getattr(ex, "message", None) or str(ex)
+
+
+def _agrupar(itens: list[dict]) -> dict[str, list[dict]]:
+    g: dict[str, list[dict]] = defaultdict(list)
+    for it in itens:
+        g[str(it["home_id"])].append(it)
+    return g
+
+
+def _normalizar_acoes(acoes: list[dict]) -> list[dict]:
+    """Ações lidas pela v1.1 vêm como irIssueVii; para gravar de volta a API só aceita dpIssue."""
+    out = []
+    for a in acoes or []:
+        p = a.get("executor_property") or {}
+        if a.get("action_executor") == "irIssueVii" and "key" not in p and "keyId" not in p:
+            out.append({"action_executor": "dpIssue", "entity_id": a["entity_id"], "executor_property": dict(p)})
+        else:
+            out.append({k: a[k] for k in ("action_executor", "entity_id", "executor_property") if k in a})
+    return out
+
+
+class Servico:
+    def __init__(self, cfg: Config, armazem: Armazem, gateway_factory: Callable[[], Any],
+                 agora: Callable[[], datetime] = datetime.now) -> None:
+        self.cfg = cfg
+        self.db = armazem
+        self._gw_factory = gateway_factory
+        self._gw = None
+        self.agora = agora
+        self.usuario = "pc"  # quem está operando (e-mail na Vercel); vai para o histórico
+
+    # ------------------------------------------------------------------ infraestrutura
+    @property
+    def gw(self):
+        if self._gw is None:
+            self._gw = self._gw_factory()
+        return self._gw
+
+    async def _medir(self, coro):
+        antes = self.gw.chamadas
+        try:
+            return await coro
+        finally:
+            self.db.contar_chamadas(self.gw.chamadas - antes)
+
+    def lojas(self) -> list[dict]:
+        lojas = self.db.ler("lojas", None)
+        if lojas is None:  # primeira vez: copia só o cadastro (código, nome, UF, cidade, fuso)
+            if not self.cfg.base_lojas_origem.exists():
+                raise RuntimeError("Cadastro de lojas vazio no banco. Rode a migração pelo PC (migrar_para_upstash).")
+            base = json.loads(self.cfg.base_lojas_origem.read_text(encoding="utf-8"))
+            lojas = [{k: l.get(k) for k in ("home_id", "codigo", "nome", "cidade", "uf", "fuso")}
+                     for l in base["lojas"]]
+            self.db.gravar("lojas", lojas)
+        return lojas
+
+    def loja(self, hid: str) -> dict:
+        l = next((x for x in self.lojas() if str(x["home_id"]) == str(hid)), None)
+        if not l:
+            raise ValueError(f"Loja {hid} não está no cadastro.")
+        return l
+
+    def _pref(self, loja: dict) -> str:
+        return loja.get("codigo") if loja.get("codigo") not in (None, "", "-") else "SOF"
+
+    def _liberada(self, loja: dict) -> bool:
+        return self.cfg.pode_escrever(str(loja["home_id"]), loja.get("nome") or "")
+
+    # ------------------------------------------------------------------ inventário
+    async def _ler_loja(self, hid: str) -> dict:
+        auts, cenas = await self.gw.automacoes(hid), await self.gw.cenas(hid)
+        por_id = {c.get("scene_id") or c.get("id"): c for c in cenas}
+        return {
+            "atualizado_em": self.agora().isoformat(timespec="seconds"), "erro": None,
+            "automacoes": [D.resumo_automacao(a, por_id) for a in auts],
+            "cenas": [{"id": sid, "nome": (c.get("name") or "").strip(), "perfil": D.perfil_da_cena(c.get("name")),
+                       "acs": D.contar_acs(c)} for sid, c in por_id.items()],
+        }
+
+    async def inventario(self, atualizar: bool = False, home_ids: list[str] | None = None,
+                         detalhe: bool = True) -> dict:
+        lojas = self.lojas()
+        alvo = [str(l["home_id"]) for l in lojas if not home_ids or str(l["home_id"]) in set(map(str, home_ids))]
+        inv = self.db.ler("inventario", {})
+        if atualizar:
+            sem = asyncio.Semaphore(4)
+
+            async def um(hid):
+                async with sem:
+                    try:
+                        return hid, await self._ler_loja(hid)
+                    except Exception as ex:  # noqa: BLE001
+                        return hid, {**inv.get(hid, {}), "erro": _erro(ex),
+                                     "atualizado_em": self.agora().isoformat(timespec="seconds")}
+            res = await self._medir(asyncio.gather(*(um(h) for h in alvo)))
+            novos = dict(res)
+
+            def fn(v):
+                v.update(novos)
+                return v
+            inv = self.db.atualizar("inventario", {}, fn)
+        mps = self._mps_ativos_por_loja()
+        saida = []
+        for l in lojas:
+            hid = str(l["home_id"])
+            if hid not in alvo:
+                continue
+            v = inv.get(hid) or {}
+            auts = v.get("automacoes") or []
+            cenas = v.get("cenas") or []
+            reg = {**l, "home_id": hid, "liberada": self._liberada(l), "atualizado_em": v.get("atualizado_em"),
+                   "erro": v.get("erro"), "meio_periodo": mps.get(hid, []),
+                   "perfis": sorted({c["perfil"] for c in cenas if c.get("perfil")}),
+                   "contagem": {"total": len(auts), "ativas": sum(a["ativa"] for a in auts),
+                                **{t: sum(a["tipo"] == t for a in auts) for t in TIPOS},
+                                **{f"{t}_ativas": sum(a["tipo"] == t and a["ativa"] for a in auts) for t in TIPOS}}}
+            if detalhe:
+                reg.update(automacoes=auts, cenas=cenas)
+            saida.append(reg)
+        return {"lojas": saida, "atualizado": atualizar}
+
+    # ------------------------------------------------------------------ planos
+    def _novo_plano(self, tipo: str, resumo: str, itens: list[dict], chamadas: int, extra: dict | None = None) -> dict:
+        if chamadas > self.cfg.max_chamadas_lote:
+            raise ValueError(f"Lote estimado em {chamadas} chamadas, acima do limite ({self.cfg.max_chamadas_lote}). "
+                             "Divida em partes.")
+        agora = self.agora()
+        p = {"id": f"P{agora:%Y%m%d%H%M%S}{secrets.token_hex(2)}", "tipo": tipo, "resumo": resumo,
+             "codigo": secrets.token_hex(3).upper(), "criado_em": agora.isoformat(timespec="seconds"),
+             "expira_em": (agora + timedelta(minutes=VALIDADE_PLANO_MIN)).isoformat(timespec="seconds"),
+             "itens": itens, "chamadas_estimadas": chamadas, "executado": False, **(extra or {})}
+
+        def fn(ps):
+            limite = (agora - timedelta(days=2)).isoformat()
+            ps = {k: v for k, v in ps.items() if v["criado_em"] >= limite}
+            ps[p["id"]] = p
+            return ps
+        self.db.atualizar("planos", {}, fn)
+        return p
+
+    def _bloqueio(self, loja: dict) -> str | None:
+        return None if self._liberada(loja) else "loja sem liberação de escrita neste serviço"
+
+    # ---- automações
+    def planejar_automacoes(self, acao: str, selecao: list[dict] | None = None, filtros: dict | None = None) -> dict:
+        if acao not in ("ligar", "desligar"):
+            raise ValueError("acao deve ser 'ligar' ou 'desligar'.")
+        alvo_ativa = acao == "ligar"
+        inv = self.db.ler("inventario", {})
+        f = filtros or {}
+        rx = re.compile(f["nome_contem"], re.I) if f.get("nome_contem") else None
+        escolhidos = {(str(s["home_id"]), s["automation_id"]) for s in selecao or []}
+        itens, ja, bloqueadas = [], 0, {}
+        for l in self.lojas():
+            hid = str(l["home_id"])
+            if f.get("home_ids") and hid not in set(map(str, f["home_ids"])):
+                continue
+            if f.get("ufs") and (l.get("uf") or "") not in set(f["ufs"]):
+                continue
+            for a in (inv.get(hid) or {}).get("automacoes") or []:
+                if selecao is not None:
+                    if (hid, a["id"]) not in escolhidos:
+                        continue
+                else:
+                    if f.get("tipos") and a["tipo"] not in f["tipos"]:
+                        continue
+                    if rx and not rx.search(a["nome"]):
+                        continue
+                if a["tipo"] == "sistema":
+                    continue  # automações do feriado/meio período não entram em lote
+                if a["ativa"] == alvo_ativa:
+                    ja += 1
+                    continue
+                motivo = self._bloqueio(l)
+                if motivo:
+                    bloqueadas[hid] = {"home_id": hid, "loja": l["nome"], "motivo": motivo}
+                    continue
+                itens.append({"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "id": a["id"],
+                              "nome": a["nome"], "tipo": a["tipo"], "de": a["ativa"], "para": alvo_ativa})
+        if not itens:
+            raise ValueError("Nada a fazer: nenhuma automação selecionada fora do estado pedido "
+                             f"({ja} já estavam {'ligadas' if alvo_ativa else 'desligadas'}).")
+        n_lojas = len({i["home_id"] for i in itens})
+        return self._novo_plano("automacoes", f"{acao} {len(itens)} automação(ões) em {n_lojas} loja(s)", itens,
+                                len(itens) + 2 * n_lojas,
+                                {"acao": acao, "ja_no_estado": ja, "bloqueadas": list(bloqueadas.values())})
+
+    # ---- cenas padrão
+    async def planejar_cenas(self, perfil: str, temperatura: int | None, vento: int | None,
+                             home_ids: list[str]) -> dict:
+        perfil = perfil.upper()
+        if perfil not in D.PERFIS:
+            raise ValueError(f"Perfil deve ser um de {D.PERFIS}.")
+        if temperatura is None and vento is None:
+            raise ValueError("Informe temperatura e/ou vento.")
+        itens, ignoradas, bloqueadas = [], [], []
+        for hid in map(str, home_ids):
+            l = self.loja(hid)
+            motivo = self._bloqueio(l)
+            if motivo:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
+                continue
+            cenas = await self._medir(self.gw.cenas(hid))
+            por_id = {c.get("scene_id") or c.get("id"): c for c in cenas}
+            achou = False
+            for sid, c in por_id.items():
+                if D.perfil_da_cena(c.get("name")) != perfil:
+                    continue
+                achou = True
+                r = D.reescrever_cena(c, por_id, temperatura, vento)
+                base = {"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "id": sid,
+                        "nome": c.get("name"), "acs": D.contar_acs(c)}
+                if not r["editavel"]:
+                    ignoradas.append({**base, "motivo": r["motivo"]})
+                elif not r["mudancas"]:
+                    ignoradas.append({**base, "motivo": "já está com esses valores"
+                                      + (f" ({'; '.join(r['avisos'])})" if r["avisos"] else "")})
+                else:
+                    itens.append({**base, "mudancas": r["mudancas"], "avisos": r["avisos"],
+                                  "grava_vento": bool(r["vento_cena"])})
+            if not achou:
+                ignoradas.append({"home_id": hid, "loja": l["nome"], "motivo": f"sem cena {perfil}"})
+        if not itens:
+            raise ValueError("Nenhuma cena para alterar. " + "; ".join(f"{i['loja']}: {i['motivo']}"
+                                                                        for i in (ignoradas + bloqueadas)[:8]))
+        n_lojas = len({i["home_id"] for i in itens})
+        chamadas = sum(1 + i["grava_vento"] for i in itens) + 2 * n_lojas
+        alvo = " ".join(x for x in [f"{temperatura}°C" if temperatura is not None else "",
+                                    f"vento {vento}" if vento is not None else ""] if x)
+        return self._novo_plano("cenas", f"{perfil} → {alvo} em {len(itens)} cena(s) de {n_lojas} loja(s)", itens,
+                                chamadas, {"perfil": perfil, "temperatura": temperatura, "vento": vento,
+                                           "ignoradas": ignoradas, "bloqueadas": bloqueadas})
+
+    # ---- desfazer
+    def planejar_desfazer(self, lote_id: str) -> dict:
+        lote = self.db.ler("lotes", {}).get(lote_id)
+        if not lote:
+            raise ValueError("Lote não encontrado.")
+        if lote.get("desfeito"):
+            raise ValueError("Este lote já foi desfeito.")
+        if lote["tipo"] == "automacoes":
+            itens = [{**f, "para": f["de"]} for f in lote["foto"] if f.get("alterado")]
+            tipo = "desfazer_automacoes"
+        elif lote["tipo"] == "cenas":
+            itens = [f for f in lote["foto"] if f.get("alterado")]
+            tipo = "desfazer_cenas"
+        else:
+            raise ValueError("Meio Período se desfaz pelo cancelar.")
+        if not itens:
+            raise ValueError("Nada para desfazer neste lote.")
+        return self._novo_plano(tipo, f"desfazer {lote['resumo']}", itens,
+                                len(itens) + len({i['home_id'] for i in itens}), {"lote_origem": lote_id})
+
+    # ------------------------------------------------------------------ Meio Período
+    def _feriados_mvp(self) -> dict:
+        """Calendário de feriados do mvp_sof (só leitura). No PC lê o arquivo e guarda uma cópia no banco;
+        na Vercel, onde o arquivo não existe, usa essa cópia."""
+        try:
+            e = json.loads(self.cfg.estado_feriados.read_text(encoding="utf-8"))
+            copia = {"feriados": e.get("feriados", []),
+                     "feriado_lojas": {h: {"desativadas": v.get("desativadas") or []}
+                                       for h, v in (e.get("feriado_lojas") or {}).items()},
+                     "copiado_em": self.agora().isoformat(timespec="seconds")}
+            if copia != {**self.db.ler("feriados_mvp", {}), "copiado_em": copia["copiado_em"]}:
+                self.db.gravar("feriados_mvp", copia)
+            return copia
+        except FileNotFoundError:
+            return self.db.ler("feriados_mvp", {})
+        except Exception:  # noqa: BLE001
+            return self.db.ler("feriados_mvp", {})
+
+    @staticmethod
+    def _feriado_vale(f: dict, l: dict) -> bool:
+        esc, alvo = f.get("escopo"), (f.get("alvo") or "").strip().lower()
+        if esc == "nacional":
+            return True
+        if esc == "uf":
+            return alvo == (l.get("uf") or "").lower()
+        if esc == "cidade":
+            return alvo == (l.get("cidade") or "").lower()
+        return alvo == str(l["home_id"]).lower()
+
+    def _lojas_escopo(self, escopo: str, alvo: str | list | None) -> list[dict]:
+        alvos = {str(x).strip().lower() for x in (alvo if isinstance(alvo, list) else [alvo] if alvo else [])}
+        f = {"todas": lambda l: True,
+             "uf": lambda l: (l.get("uf") or "").lower() in alvos,
+             "cidade": lambda l: (l.get("cidade") or "").lower() in alvos,
+             "loja": lambda l: str(l["home_id"]).lower() in alvos or (l.get("codigo") or "").lower() in alvos}
+        if escopo not in f:
+            raise ValueError("escopo deve ser todas, uf, cidade ou loja.")
+        return [l for l in self.lojas() if f[escopo](l)]
+
+    def _mps_ativos_por_loja(self) -> dict[str, list]:
+        out: dict[str, list] = defaultdict(list)
+        for mp in self.db.ler("meio_periodo", []):
+            if mp["status"] in ("programado", "em_andamento"):
+                for hid, info in mp["lojas"].items():
+                    out[hid].append({"id": mp["id"], "data": mp["data"], "corte": mp["corte"],
+                                     "religar": mp["religar"], "nome": mp["nome"], "pausadas": len(info["pausadas"])})
+        return out
+
+    async def planejar_meio_periodo(self, data: str, corte: str, escopo: str = "loja",
+                                    alvo: str | list | None = None, nome: str = "Meio período",
+                                    religar: str = D.RELIGAR_PADRAO, desligar_no_corte: bool = True) -> dict:
+        dia = date.fromisoformat(data)
+        corte, religar = D.hhmm(D.minutos(corte)), D.hhmm(D.minutos(religar))
+        D.validar_meio_periodo(dia, corte, religar, self.agora())
+        mvp = self._feriados_mvp()
+        ja = self._mps_ativos_por_loja()
+        itens, bloqueadas = [], []
+        for l in self._lojas_escopo(escopo, alvo):
+            hid = str(l["home_id"])
+            motivo = self._bloqueio(l)
+            if not motivo and any(f.get("data") == data and self._feriado_vale(f, l) for f in mvp.get("feriados", [])):
+                motivo = "dia já é feriado completo no calendário de feriados"
+            if not motivo and dia == self.agora().date() and (mvp.get("feriado_lojas", {}).get(hid) or {}).get("desativadas"):
+                motivo = "loja está em feriado agora"
+            if not motivo and any(m["data"] == data for m in ja.get(hid, [])):
+                motivo = "já existe meio período programado para esta loja neste dia"
+            if motivo:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
+                continue
+            try:
+                auts, cenas = await self._medir(asyncio.gather(self.gw.automacoes(hid), self.gw.cenas(hid)))
+            except Exception as ex:  # noqa: BLE001
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": f"erro ao ler a Tuya: {_erro(ex)}"})
+                continue
+            por_id = {c.get("scene_id") or c.get("id"): c for c in cenas}
+            pausar, continuam = [], []
+            for a in auts:
+                r = D.resumo_automacao(a, por_id)
+                vai, porque = D.decidir_meio_periodo(r, dia, corte)
+                (pausar if vai else continuam).append({"id": r["id"], "nome": r["nome"], "motivo": porque,
+                                                        "horarios": [h["time"] for h in r["horarios"]]})
+            off = D.cena_desligar(cenas) if desligar_no_corte else None
+            if desligar_no_corte and not off:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": "loja sem cena de desligar (T-OFF/OFF)"})
+                continue
+            if not pausar and not off:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": "nenhum acionamento depois do corte"})
+                continue
+            itens.append({"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "fuso": l.get("fuso"),
+                          "pausar": pausar, "continuam": continuam,
+                          "cena_off": {"id": off.get("scene_id") or off.get("id"), "nome": off.get("name")} if off else None})
+        if not itens:
+            raise ValueError("Nenhuma loja a programar. " + "; ".join(f"{b['loja']}: {b['motivo']}" for b in bloqueadas[:8]))
+        chamadas = sum(4 if i["pausar"] else 2 for i in itens)
+        return self._novo_plano(
+            "meio_periodo", f"{nome}: {dia:%d/%m} corte {corte}, religa {religar} em {len(itens)} loja(s)", itens,
+            chamadas, {"data": data, "corte": corte, "religar": religar, "nome": nome, "escopo": escopo,
+                       "alvo": alvo, "desativa_as": D.horario_desativar(corte), "bloqueadas": bloqueadas,
+                       "desligar_no_corte": desligar_no_corte})
+
+    async def _analisar_loja_mp(self, hid: str, dia: date, corte: str, desligar_no_corte: bool) -> dict:
+        auts, cenas = await self._medir(asyncio.gather(self.gw.automacoes(hid), self.gw.cenas(hid)))
+        por_id = {c.get("scene_id") or c.get("id"): c for c in cenas}
+        pausar, continuam = [], []
+        for a in auts:
+            r = D.resumo_automacao(a, por_id)
+            vai, porque = D.decidir_meio_periodo(r, dia, corte)
+            (pausar if vai else continuam).append({"id": r["id"], "nome": r["nome"], "motivo": porque,
+                                                    "horarios": [h["time"] for h in r["horarios"]]})
+        off = D.cena_desligar(cenas) if desligar_no_corte else None
+        return {"pausar": pausar, "continuam": continuam,
+                "cena_off": {"id": off.get("scene_id") or off.get("id"), "nome": off.get("name")} if off else None}
+
+    def _mp(self, mp_id: str) -> dict:
+        mp = next((m for m in self.db.ler("meio_periodo", []) if m["id"] == mp_id), None)
+        if not mp:
+            raise ValueError("Meio período não encontrado.")
+        return mp
+
+    async def planejar_editar_meio_periodo(self, mp_id: str, data: str | None = None, corte: str | None = None,
+                                           religar: str | None = None, nome: str | None = None,
+                                           desligar_no_corte: bool | None = None) -> dict:
+        """Muda dia, corte, horário de religar, nome ou o disparo de desligar de um meio período ainda não iniciado.
+        As lojas continuam as mesmas (para mudar lojas: cancelar e programar de novo)."""
+        mp = self._mp(mp_id)
+        if mp["status"] != "programado":
+            raise ValueError("Só dá para editar um meio período programado.")
+        inicio = datetime.combine(date.fromisoformat(mp["data"]), datetime.min.time()) + \
+            timedelta(minutes=D.minutos(mp["desativa_as"]))
+        if self.agora() >= inicio - timedelta(minutes=2):
+            raise ValueError("Este meio período já começou (ou começa em menos de 2 min). Use cancelar.")
+        data = data or mp["data"]
+        dia = date.fromisoformat(data)
+        corte = D.hhmm(D.minutos(corte or mp["corte"]))
+        religar = D.hhmm(D.minutos(religar or mp["religar"]))
+        nome = (nome or mp["nome"]).strip()
+        desl = mp.get("desligar_no_corte", True) if desligar_no_corte is None else desligar_no_corte
+        D.validar_meio_periodo(dia, corte, religar, self.agora())
+        mvp = self._feriados_mvp()
+        outros = {hid: [m for m in v if m["id"] != mp_id] for hid, v in self._mps_ativos_por_loja().items()}
+        itens, bloqueadas = [], []
+        for hid, info in mp["lojas"].items():
+            l = self.loja(hid)
+            motivo = self._bloqueio(l)
+            if not motivo and data != mp["data"] and any(
+                    f.get("data") == data and self._feriado_vale(f, l) for f in mvp.get("feriados", [])):
+                motivo = "o novo dia já é feriado completo no calendário de feriados"
+            if not motivo and any(m["data"] == data for m in outros.get(hid, [])):
+                motivo = "já existe outro meio período para esta loja nesse dia"
+            if motivo:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
+                continue
+            try:
+                an = await self._analisar_loja_mp(hid, dia, corte, desl)
+            except Exception as ex:  # noqa: BLE001
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": f"erro ao ler a Tuya: {_erro(ex)}"})
+                continue
+            if desl and not an["cena_off"]:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": "loja sem cena de desligar (T-OFF/OFF)"})
+                continue
+            itens.append({"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "fuso": l.get("fuso"), **an})
+        if bloqueadas:
+            raise ValueError("Não dá para editar em todas as lojas. " + "; ".join(
+                f"{b['loja']}: {b['motivo']}" for b in bloqueadas[:8]) + ". Cancele e programe de novo.")
+        mudou = [x for x, a, b in (("dia", data, mp["data"]), ("corte", corte, mp["corte"]),
+                                   ("religar", religar, mp["religar"]), ("nome", nome, mp["nome"])) if a != b]
+        return self._novo_plano(
+            "editar_meio_periodo", f"editar {mp['nome']} ({', '.join(mudou) or 'reaplicar'}): {dia:%d/%m} corte {corte}, "
+            f"religa {religar} em {len(itens)} loja(s)", itens, sum(6 for _ in itens),
+            {"mp_id": mp_id, "data": data, "corte": corte, "religar": religar, "nome": nome,
+             "desativa_as": D.horario_desativar(corte), "desligar_no_corte": desl, "bloqueadas": []})
+
+    def planejar_cancelar_meio_periodo(self, mp_id: str) -> dict:
+        mp = next((m for m in self.db.ler("meio_periodo", []) if m["id"] == mp_id), None)
+        if not mp or mp["status"] not in ("programado", "em_andamento"):
+            raise ValueError("Meio período não encontrado ou já encerrado.")
+        itens = [{"home_id": hid, **info} for hid, info in mp["lojas"].items()]
+        return self._novo_plano("cancelar_meio_periodo", f"cancelar {mp['nome']} de {mp['data']}", itens,
+                                sum(5 + len(i["pausadas"]) for i in itens), {"mp_id": mp_id})
+
+    def listar_meio_periodo(self) -> list[dict]:
+        agora = self.agora()
+        out = []
+        for mp in self.db.ler("meio_periodo", []):
+            fim = datetime.combine(date.fromisoformat(mp["data"]), datetime.min.time()) + \
+                timedelta(minutes=D.minutos(mp["religar"]) + 5)
+            out.append({**mp, "precisa_conferir": mp["status"] in ("programado", "em_andamento") and agora >= fim})
+        return out
+
+    # ------------------------------------------------------------------ executar
+    async def executar(self, plano_id: str, codigo: str) -> dict:
+        planos = self.db.ler("planos", {})
+        p = planos.get(plano_id)
+        if not p:
+            raise ValueError("Plano não encontrado.")
+        if p["executado"]:
+            raise ValueError("Este plano já foi executado.")
+        if (codigo or "").strip().upper() != p["codigo"]:
+            raise PermissionError("Código de confirmação incorreto.")
+        if self.agora().isoformat() > p["expira_em"]:
+            raise ValueError("Plano expirado: gere a prévia de novo.")
+
+        def marcar(ps):
+            ps[plano_id]["executado"] = True
+            return ps
+        self.db.atualizar("planos", {}, marcar)
+        exec_ = {"automacoes": self._exec_automacoes, "desfazer_automacoes": self._exec_automacoes,
+                 "cenas": self._exec_cenas, "desfazer_cenas": self._exec_desfazer_cenas,
+                 "meio_periodo": self._exec_meio_periodo, "editar_meio_periodo": self._exec_editar_mp,
+                 "cancelar_meio_periodo": self._exec_cancelar_mp}[p["tipo"]]
+        antes = self.gw.chamadas
+        try:
+            res = await exec_(p)
+        finally:
+            chamadas = self.gw.chamadas - antes
+            self.db.contar_chamadas(chamadas)
+        res.update({"plano_id": plano_id, "tipo": p["tipo"], "resumo": p["resumo"], "chamadas": chamadas})
+        self.db.historico_add({**{k: res.get(k) for k in ("lote_id", "tipo", "resumo", "ok", "feitos", "pulados",
+                                                          "falhas", "chamadas", "abortado")}, "usuario": self.usuario})
+        return res
+
+    def _salvar_lote(self, p: dict, foto: list[dict]) -> str:
+        lote_id = p["id"].replace("P", "L", 1)
+
+        def fn(ls):
+            ls[lote_id] = {"id": lote_id, "tipo": p["tipo"], "resumo": p["resumo"],
+                           "quando": self.agora().isoformat(timespec="seconds"), "foto": foto}
+            if p.get("lote_origem") and p["lote_origem"] in ls:
+                ls[p["lote_origem"]]["desfeito"] = lote_id
+            return ls
+        self.db.atualizar("lotes", {}, fn)
+        return lote_id
+
+    @staticmethod
+    def _deve_abortar(falhas: int, feitos: int) -> bool:
+        tot = falhas + feitos
+        return tot >= 10 and falhas / tot > 0.2
+
+    async def _exec_automacoes(self, p: dict) -> dict:
+        foto, falhas, feitos, pulados, abortado = [], [], 0, 0, False
+        for hid, itens in _agrupar(p["itens"]).items():
+            if abortado:
+                falhas += [{"home_id": hid, "nome": i["nome"], "erro": "não executado (lote interrompido)"} for i in itens]
+                continue
+            l = self.loja(hid)
+            if not self._liberada(l):
+                falhas += [{"home_id": hid, "nome": i["nome"], "erro": "loja sem liberação"} for i in itens]
+                continue
+            async with self.db.trava(f"loja:{hid}"):
+                try:
+                    estado = {(a.get("automation_id") or a.get("id")): bool(a.get("enabled"))
+                              for a in await self.gw.automacoes(hid)}
+                except Exception as ex:  # noqa: BLE001
+                    falhas += [{"home_id": hid, "nome": i["nome"], "erro": _erro(ex)} for i in itens]
+                    continue
+                mudou = []
+                for it in itens:
+                    atual = estado.get(it["id"])
+                    reg = {"home_id": hid, "loja": it["loja"], "id": it["id"], "nome": it["nome"],
+                           "de": atual, "alterado": False}
+                    if atual is None:
+                        falhas.append({**reg, "erro": "automação não existe mais"})
+                        continue
+                    if atual == it["para"]:
+                        pulados += 1
+                        foto.append(reg)
+                        continue
+                    try:
+                        await self.gw.ativar(hid, it["id"], it["para"])
+                        reg["alterado"] = True
+                        mudou.append(it)
+                        feitos += 1
+                    except Exception as ex:  # noqa: BLE001
+                        falhas.append({**reg, "erro": _erro(ex)})
+                    foto.append(reg)
+                    if self._deve_abortar(len(falhas), feitos):
+                        abortado = True
+                        break
+                if mudou:  # conferência
+                    try:
+                        await asyncio.sleep(1)
+                        depois = {(a.get("automation_id") or a.get("id")): bool(a.get("enabled"))
+                                  for a in await self.gw.automacoes(hid)}
+                        for it in mudou:
+                            if depois.get(it["id"]) != it["para"]:
+                                falhas.append({"home_id": hid, "nome": it["nome"], "erro": "Tuya não confirmou a mudança"})
+                    except Exception as ex:  # noqa: BLE001
+                        falhas.append({"home_id": hid, "nome": "(conferência)", "erro": _erro(ex)})
+                self._atualizar_cache_auts(hid, {it["id"]: it["para"] for it in mudou})
+        lote_id = self._salvar_lote(p, foto)
+        return {"ok": not falhas, "lote_id": lote_id, "feitos": feitos, "pulados": pulados, "falhas": falhas,
+                "abortado": abortado}
+
+    def _atualizar_cache_auts(self, hid: str, novos: dict[str, bool]) -> None:
+        if not novos:
+            return
+
+        def fn(inv):
+            for a in (inv.get(hid) or {}).get("automacoes") or []:
+                if a["id"] in novos:
+                    a["ativa"] = novos[a["id"]]
+            return inv
+        self.db.atualizar("inventario", {}, fn)
+
+    async def _exec_cenas(self, p: dict) -> dict:
+        foto, falhas, feitos, pulados = [], [], 0, 0
+        for hid, itens in _agrupar(p["itens"]).items():
+            if not self._liberada(self.loja(hid)):
+                falhas += [{"home_id": hid, "nome": i["nome"], "erro": "loja sem liberação"} for i in itens]
+                continue
+            async with self.db.trava(f"loja:{hid}"):
+                try:
+                    por_id = {c.get("scene_id") or c.get("id"): c for c in await self.gw.cenas(hid)}
+                except Exception as ex:  # noqa: BLE001
+                    falhas += [{"home_id": hid, "nome": i["nome"], "erro": _erro(ex)} for i in itens]
+                    continue
+                gravadas = []
+                for it in itens:
+                    c = por_id.get(it["id"])
+                    if not c:
+                        falhas.append({"home_id": hid, "nome": it["nome"], "erro": "cena não existe mais"})
+                        continue
+                    r = D.reescrever_cena(c, por_id, p.get("temperatura"), p.get("vento"))
+                    if not r["editavel"] or not r["mudancas"]:
+                        pulados += 1
+                        continue
+                    reg = {"home_id": hid, "loja": it["loja"], "id": it["id"], "nome": c.get("name"),
+                           "acoes": c.get("actions"), "alterado": False}
+                    if r["vento_cena"]:
+                        v = por_id.get(r["vento_cena"]["id"]) or {}
+                        reg["vento"] = {"id": r["vento_cena"]["id"], "nome": v.get("name"), "acoes": v.get("actions")}
+                    try:
+                        if r["vento_cena"]:
+                            vc = r["vento_cena"]
+                            await self.gw.gravar_cena(hid, vc["id"], vc["nome"], vc["acoes"])
+                        await self.gw.gravar_cena(hid, it["id"], c.get("name"), r["principal"])
+                        reg["alterado"] = True
+                        feitos += 1
+                        gravadas.append(it["id"])
+                    except Exception as ex:  # noqa: BLE001
+                        falhas.append({"home_id": hid, "nome": c.get("name"), "erro": _erro(ex)})
+                        reg["alterado"] = bool(r["vento_cena"])  # a ·vento pode ter sido gravada
+                    foto.append(reg)
+                if gravadas and p.get("temperatura") is not None:  # conferência: a Tuya descarta prop silenciosamente
+                    try:
+                        depois = {c.get("scene_id") or c.get("id"): c for c in await self.gw.cenas(hid)}
+                        alvo = str(p["temperatura"])
+                        for sid in gravadas:
+                            ts = [(a.get("executor_property") or {}).get("T") for a in depois.get(sid, {}).get("actions") or []]
+                            if any(t is not None and str(t) != alvo for t in ts):
+                                falhas.append({"home_id": hid, "nome": depois[sid].get("name"),
+                                               "erro": "Tuya gravou outro valor de temperatura"})
+                    except Exception as ex:  # noqa: BLE001
+                        falhas.append({"home_id": hid, "nome": "(conferência)", "erro": _erro(ex)})
+        lote_id = self._salvar_lote(p, foto)
+        return {"ok": not falhas, "lote_id": lote_id, "feitos": feitos, "pulados": pulados, "falhas": falhas}
+
+    async def _exec_desfazer_cenas(self, p: dict) -> dict:
+        foto, falhas, feitos = [], [], 0
+        for hid, itens in _agrupar(p["itens"]).items():
+            async with self.db.trava(f"loja:{hid}"):
+                for it in itens:
+                    try:
+                        if it.get("vento"):
+                            v = it["vento"]
+                            await self.gw.gravar_cena(hid, v["id"], v["nome"], _normalizar_acoes(v["acoes"]))
+                        await self.gw.gravar_cena(hid, it["id"], it["nome"], _normalizar_acoes(it["acoes"]))
+                        feitos += 1
+                    except Exception as ex:  # noqa: BLE001
+                        falhas.append({"home_id": hid, "nome": it["nome"], "erro": _erro(ex)})
+        lote_id = self._salvar_lote(p, foto)
+        return {"ok": not falhas, "lote_id": lote_id, "feitos": feitos, "pulados": 0, "falhas": falhas}
+
+    async def _exec_meio_periodo(self, p: dict) -> dict:
+        dia = date.fromisoformat(p["data"])
+        D.validar_meio_periodo(dia, p["corte"], p["religar"], self.agora())
+        rot = f"{dia:%d/%m}"
+        lojas_ok, falhas = {}, []
+        for it in p["itens"]:
+            hid = it["home_id"]
+            l = self.loja(hid)
+            if not self._liberada(l):
+                falhas.append({"home_id": hid, "nome": it["loja"], "erro": "loja sem liberação"})
+                continue
+            pref, fuso = self._pref(l), l.get("fuso") or "America/Recife"
+            ids = [a["id"] for a in it["pausar"]]
+            criados: list[tuple[str, str]] = []
+            async with self.db.trava(f"loja:{hid}"):
+                try:
+                    reg = {"pausadas": ids, "nomes": [a["nome"] for a in it["pausar"]], "loja": it["loja"],
+                           "cena_id": None, "auto_id": None, "cena_fim_id": None, "auto_fim_id": None}
+                    if ids:  # 1) a Tuya já sabe religar ANTES de existir qualquer desativação
+                        reg["cena_fim_id"] = await self.gw.criar_cena(hid, f"{pref}.MEIO-PERIODO-FIM {rot}",
+                                                                     D.regras("ruleEnable", ids))
+                        criados.append(("cena", reg["cena_fim_id"]))
+                        reg["auto_fim_id"] = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
+                            f"{pref}.MEIO-PERIODO-FIM {rot} {p['religar']}", dia, p["religar"], fuso, reg["cena_fim_id"]))
+                        criados.append(("auto", reg["auto_fim_id"]))
+                    off = (it.get("cena_off") or {}).get("id")
+                    reg["cena_id"] = await self.gw.criar_cena(hid, f"{pref}.MEIO-PERIODO {rot}", D.acoes_corte(ids, off))
+                    criados.append(("cena", reg["cena_id"]))
+                    hora = D.horario_desativar(p["corte"]) if ids else p["corte"]
+                    reg["auto_id"] = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
+                        f"{pref}.MEIO-PERIODO {rot} {p['corte']}", dia, hora, fuso, reg["cena_id"]))
+                    criados.append(("auto", reg["auto_id"]))
+                    lojas_ok[hid] = reg
+                except Exception as ex:  # noqa: BLE001  -> desfaz o que foi criado nesta loja
+                    falhas.append({"home_id": hid, "nome": it["loja"], "erro": _erro(ex)})
+                    for tipo, oid in reversed(criados):
+                        try:
+                            await (self.gw.apagar_automacao(hid, oid) if tipo == "auto" else self.gw.apagar_cena(hid, oid))
+                        except Exception:  # noqa: BLE001
+                            pass
+        mp_id = None
+        if lojas_ok:
+            mp_id = f"MP{self.agora():%Y%m%d%H%M%S}"
+            mp = {"id": mp_id, "nome": p["nome"], "data": p["data"], "corte": p["corte"], "religar": p["religar"],
+                  "desativa_as": p["desativa_as"], "escopo": p["escopo"], "alvo": p["alvo"], "status": "programado",
+                  "desligar_no_corte": p.get("desligar_no_corte", True),
+                  "criado_em": self.agora().isoformat(timespec="seconds"), "lojas": lojas_ok}
+            self.db.atualizar("meio_periodo", [], lambda ms: [mp, *ms][:200])
+        lote_id = self._salvar_lote(p, [])
+        return {"ok": not falhas, "lote_id": lote_id, "mp_id": mp_id, "feitos": len(lojas_ok), "pulados": 0,
+                "falhas": falhas}
+
+    async def _exec_editar_mp(self, p: dict) -> dict:
+        """Regrava as cenas do mecanismo (PUT) e troca as duas automações de uso único pelo novo horário.
+        Ordem segura: a religação nova fica pronta antes do novo corte."""
+        mp = self._mp(p["mp_id"])
+        if mp["status"] != "programado":
+            raise ValueError("Meio período não está mais programado.")
+        dia = date.fromisoformat(p["data"])
+        D.validar_meio_periodo(dia, p["corte"], p["religar"], self.agora())
+        rot = f"{dia:%d/%m}"
+        novas, falhas = {}, []
+        for it in p["itens"]:
+            hid = it["home_id"]
+            l = self.loja(hid)
+            pref, fuso = self._pref(l), l.get("fuso") or "America/Recife"
+            info = dict(mp["lojas"][hid])
+            ids = [a["id"] for a in it["pausar"]]
+            async with self.db.trava(f"loja:{hid}"):
+                try:
+                    if ids:
+                        nome_fim = f"{pref}.MEIO-PERIODO-FIM {rot}"
+                        if info.get("cena_fim_id"):
+                            await self.gw.gravar_cena(hid, info["cena_fim_id"], nome_fim, D.regras("ruleEnable", ids))
+                        else:
+                            info["cena_fim_id"] = await self.gw.criar_cena(hid, nome_fim, D.regras("ruleEnable", ids))
+                        novo_fim = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
+                            f"{pref}.MEIO-PERIODO-FIM {rot} {p['religar']}", dia, p["religar"], fuso, info["cena_fim_id"]))
+                        if info.get("auto_fim_id"):
+                            await self._apagar_quieto(self.gw.apagar_automacao, hid, info["auto_fim_id"])
+                        info["auto_fim_id"] = novo_fim
+                    else:  # nada a pausar no novo horário: remove a religação
+                        for chave, fn in (("auto_fim_id", self.gw.apagar_automacao), ("cena_fim_id", self.gw.apagar_cena)):
+                            if info.get(chave):
+                                await self._apagar_quieto(fn, hid, info[chave])
+                                info[chave] = None
+                    off = (it.get("cena_off") or {}).get("id")
+                    await self.gw.gravar_cena(hid, info["cena_id"], f"{pref}.MEIO-PERIODO {rot}", D.acoes_corte(ids, off))
+                    hora = D.horario_desativar(p["corte"]) if ids else p["corte"]
+                    novo = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
+                        f"{pref}.MEIO-PERIODO {rot} {p['corte']}", dia, hora, fuso, info["cena_id"]))
+                    await self._apagar_quieto(self.gw.apagar_automacao, hid, info["auto_id"])
+                    info["auto_id"] = novo
+                    info.update(pausadas=ids, nomes=[a["nome"] for a in it["pausar"]])
+                except Exception as ex:  # noqa: BLE001
+                    falhas.append({"home_id": hid, "nome": it["loja"], "erro": _erro(ex)})
+                novas[hid] = info  # guarda o que existe de fato na Tuya, mesmo em falha parcial
+
+        def fn(ms):
+            for m in ms:
+                if m["id"] == mp["id"]:
+                    m["lojas"].update(novas)
+                    m.update({k: p[k] for k in ("data", "corte", "religar", "nome", "desativa_as", "desligar_no_corte")})
+                    m["editado_em"] = self.agora().isoformat(timespec="seconds")
+            return ms
+        self.db.atualizar("meio_periodo", [], fn)
+        lote_id = self._salvar_lote(p, [])
+        return {"ok": not falhas, "lote_id": lote_id, "mp_id": mp["id"], "feitos": len(novas) - len(falhas),
+                "pulados": 0, "falhas": falhas}
+
+    async def _apagar_quieto(self, fn, hid: str, oid: str) -> None:
+        try:
+            await fn(hid, oid)
+        except Exception:  # noqa: BLE001  (já apagado no app)
+            pass
+
+    async def _limpar_mp_loja(self, hid: str, info: dict, reativar: bool) -> list[str]:
+        """Reativa o que ficou desativado (se pedido) e apaga cenas/automações do mecanismo. Devolve pendências."""
+        pend = []
+        if reativar and info["pausadas"]:
+            estado = {(a.get("automation_id") or a.get("id")): bool(a.get("enabled"))
+                      for a in await self.gw.automacoes(hid)}
+            for aid in info["pausadas"]:
+                if aid in estado and not estado[aid]:
+                    try:
+                        await self.gw.ativar(hid, aid, True)
+                    except Exception as ex:  # noqa: BLE001
+                        pend.append(f"reativar {aid}: {_erro(ex)}")
+        if pend:
+            return pend  # mantém o mecanismo da Tuya enquanto algo não foi reativado
+        for chave, apagar in (("auto_id", self.gw.apagar_automacao), ("auto_fim_id", self.gw.apagar_automacao),
+                              ("cena_id", self.gw.apagar_cena), ("cena_fim_id", self.gw.apagar_cena)):
+            if info.get(chave):
+                try:
+                    await apagar(hid, info[chave])
+                except Exception:  # noqa: BLE001  (já apagado no app: tudo bem)
+                    pass
+        return pend
+
+    def _mp_status(self, mp_id: str, status: str, pendencias: dict) -> None:
+        def fn(ms):
+            for m in ms:
+                if m["id"] == mp_id:
+                    m["status"] = status
+                    m["pendencias"] = pendencias
+                    m["encerrado_em"] = self.agora().isoformat(timespec="seconds")
+            return ms
+        self.db.atualizar("meio_periodo", [], fn)
+
+    async def _exec_cancelar_mp(self, p: dict) -> dict:
+        mp = next(m for m in self.db.ler("meio_periodo", []) if m["id"] == p["mp_id"])
+        desat = datetime.combine(date.fromisoformat(mp["data"]), datetime.min.time()) + \
+            timedelta(minutes=D.minutos(mp["desativa_as"]))
+        ja_desativou = self.agora() >= desat - timedelta(minutes=1)
+        pend, falhas = {}, []
+        for hid, info in mp["lojas"].items():
+            async with self.db.trava(f"loja:{hid}"):
+                try:
+                    r = await self._limpar_mp_loja(hid, info, reativar=ja_desativou)
+                except Exception as ex:  # noqa: BLE001
+                    r = [_erro(ex)]
+                if r:
+                    pend[hid] = r
+                    falhas.append({"home_id": hid, "nome": info["loja"], "erro": "; ".join(r)})
+        self._mp_status(mp["id"], "cancelado" if not pend else "em_andamento", pend)
+        lote_id = self._salvar_lote(p, [])
+        return {"ok": not falhas, "lote_id": lote_id, "feitos": len(mp["lojas"]) - len(pend), "pulados": 0,
+                "falhas": falhas}
+
+    async def conferir_meio_periodo(self) -> dict:
+        """Para cada meio período cujo horário de religar já passou: confere se a Tuya religou tudo,
+        religa o que faltou e apaga as cenas/automações de uso único. Só repara; nunca desativa nada."""
+        feitos = []
+        for mp in self.listar_meio_periodo():
+            if not mp["precisa_conferir"]:
+                continue
+            pend = {}
+            antes = self.gw.chamadas
+            for hid, info in mp["lojas"].items():
+                async with self.db.trava(f"loja:{hid}"):
+                    try:
+                        r = await self._limpar_mp_loja(hid, info, reativar=True)
+                    except Exception as ex:  # noqa: BLE001
+                        r = [_erro(ex)]
+                    if r:
+                        pend[hid] = r
+            self.db.contar_chamadas(self.gw.chamadas - antes)
+            self._mp_status(mp["id"], "concluido" if not pend else "em_andamento", pend)
+            feitos.append({"id": mp["id"], "nome": mp["nome"], "ok": not pend, "pendencias": pend})
+            self.db.historico_add({"tipo": "conferir_meio_periodo", "resumo": f"conferência {mp['nome']} {mp['data']}",
+                                   "ok": not pend, "chamadas": self.gw.chamadas - antes, "usuario": self.usuario})
+        return {"conferidos": feitos}
+
+    # ------------------------------------------------------------------ consulta
+    def status(self) -> dict:
+        lojas = self.lojas()
+        cham = self.db.ler("chamadas", {})
+        return {"banco": self.db.tipo, "usuario": self.usuario, "lojas": len(lojas), "liberadas": [l["nome"] for l in lojas if self._liberada(l)],
+                "chamadas_mes": cham.get(self.agora().strftime("%Y-%m"), 0),
+                "custo_mes_usd": round(cham.get(self.agora().strftime("%Y-%m"), 0) * 3.71 / 1_000_000, 4),
+                "max_chamadas_lote": self.cfg.max_chamadas_lote,
+                "inventario_em": max((v.get("atualizado_em") or "" for v in self.db.ler("inventario", {}).values()),
+                                     default=None)}
+
+    def historico(self, limite: int = 50) -> list[dict]:
+        return self.db.ler("historico", [])[:limite]
+
+    def lotes(self, limite: int = 30) -> list[dict]:
+        ls = sorted(self.db.ler("lotes", {}).values(), key=lambda x: x["quando"], reverse=True)[:limite]
+        return [{k: l.get(k) for k in ("id", "tipo", "resumo", "quando", "desfeito")} |
+                {"alterados": sum(1 for f in l["foto"] if f.get("alterado")),
+                 "pode_desfazer": l["tipo"] in ("automacoes", "cenas") and not l.get("desfeito")
+                 and any(f.get("alterado") for f in l["foto"])} for l in ls]

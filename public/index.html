@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Central de Automações SOF</title>
+<meta name="claude:search" content="Console de operação para ligar e desligar automações de climatização em lote, atualizar cenas padrão de temperatura e programar desligamento antecipado (meio período) em várias lojas. Toda ação mostra prévia, custo em chamadas e pede confirmação. Visual marinho e dourado, com listas por loja, régua do dia e histórico com desfazer.">
+<style>
+/* VOICE: console de operação, direto, sem enfeite. IDEA: painel de quadro de comando de uma central — chave por loja, régua do dia.
+   PICTURE: a régua do dia (DayTimeline) do meio período e a lista de lojas são o próprio trabalho.
+   COLOUR and TYPE: Design System SOF (marinho, dourado só na ação principal), Barlow + Roboto.
+   LAYOUT: BrandBar, números do mês, abas, área de trabalho; uma coluna abaixo de 920px. */
+:root,[data-theme="light"]{--sof-navy-900:#0E2A63;--color-bg:#EEF2F8;--color-surface:#FFFFFF;--color-surface-sunk:#F5F7FB;--color-text:#13213F;--color-text-muted:#56658A;--color-border:#D9E0EC;--color-border-strong:#C5CFE0;--color-border-control:#7E8CA8;--color-brand:#0E2A63;--color-brand-2:#1B3D80;--color-on-brand:#FFFFFF;--color-on-brand-muted:#B9C6E2;--color-action:#F5B82E;--color-action-hover:#D99A0B;--color-on-action:#13285A;--color-selected:#E6EDFA;--color-focus:#1B3D80;--color-accent-text:#1B3D80;--status-ok:#0B7350;--status-ok-bg:#E1F4EC;--status-warn:#9A5B00;--status-warn-bg:#FFF3D6;--status-crit:#B3261E;--status-crit-bg:#FCE9E7;--status-idle:#C5CFE0;--data-off:#B83A2B;--data-off-bg:#FBEAE7;--shadow-toast:0 8px 24px rgba(10,19,38,.3);color-scheme:light}
+[data-theme="dark"]{--color-bg:#0A1326;--color-surface:#101C35;--color-surface-sunk:#0D1730;--color-text:#E4EAF6;--color-text-muted:#9AA9C6;--color-border:#22345A;--color-border-strong:#2E446F;--color-border-control:#6A7EA6;--color-brand-2:#2A4C94;--color-selected:#1A2C52;--color-focus:#F5B82E;--color-accent-text:#9DB8F0;--status-ok:#4FD1A0;--status-ok-bg:#0E2C22;--status-warn:#F2C25B;--status-warn-bg:#33270C;--status-crit:#F49389;--status-crit-bg:#3A1715;--status-idle:#3A5280;--data-off:#F08A7B;--data-off-bg:#3A1A16;color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--color-bg:#0A1326;--color-surface:#101C35;--color-surface-sunk:#0D1730;--color-text:#E4EAF6;--color-text-muted:#9AA9C6;--color-border:#22345A;--color-border-strong:#2E446F;--color-border-control:#6A7EA6;--color-brand-2:#2A4C94;--color-selected:#1A2C52;--color-focus:#F5B82E;--color-accent-text:#9DB8F0;--status-ok:#4FD1A0;--status-ok-bg:#0E2C22;--status-warn:#F2C25B;--status-warn-bg:#33270C;--status-crit:#F49389;--status-crit-bg:#3A1715;--status-idle:#3A5280;--data-off:#F08A7B;--data-off-bg:#3A1A16;color-scheme:dark}}
+:root{--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;--space-6:32px;--radius-sm:6px;--radius-md:10px;--radius-lg:14px;--radius-pill:999px;--font-display:"Barlow","Helvetica Neue",Arial,sans-serif;--font-cond:"Barlow Semi Condensed","Barlow",Arial,sans-serif;--font-body:"Roboto",system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}a.sof-btn{text-decoration:none}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font:14px/1.5 var(--font-body);overflow-x:clip}
+:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@600;700;800&family=Barlow+Semi+Condensed:wght@600&family=Roboto:wght@400;500;700&display=swap">
+</head>
+<body>
+<style>
+.sof-ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.sof-cost{font-weight:400;font-size:12px;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
+.sof-brandbar{background:var(--color-brand);color:var(--color-on-brand);border-bottom:3px solid var(--color-action);display:flex;align-items:center;justify-content:space-between;gap:var(--space-3) var(--space-5);flex-wrap:wrap;padding:var(--space-3) max(16px,3vw)}
+.sof-brandbar__brand{display:flex;align-items:center;gap:var(--space-4)}
+.mark{font:800 26px/1 var(--font-display);letter-spacing:.02em}
+.sof-brandbar__rule{width:1px;align-self:stretch;background:var(--color-on-brand-muted);opacity:.4}
+.sof-brandbar__title{font:700 20px/1.1 var(--font-display);margin:0}
+.sof-brandbar__sub{font-size:13px;color:var(--color-on-brand-muted);margin:0}
+.sof-brandbar__status{display:inline-flex;align-items:center;gap:var(--space-2);font-size:13px;color:var(--color-on-brand-muted)}
+.sof-brandbar__status i{width:8px;height:8px;border-radius:50%;background:var(--color-on-brand-muted)}
+.sof-brandbar__status[data-state="on"] i{background:#4FD1A0}.sof-brandbar__status[data-state="busy"] i{background:var(--color-action)}.sof-brandbar__status[data-state="off"] i{background:#F49389}
+.sof-brandbar :focus-visible{outline-color:var(--color-action)}
+</style>
+<header class="sof-brandbar">
+  <div class="sof-brandbar__brand"><span class="mark" aria-label="SOF">SOF</span><span class="sof-brandbar__rule"></span>
+    <div><h1 class="sof-brandbar__title">Central de Automações</h1><p class="sof-brandbar__sub">Ligar e desligar em lote, cenas padrão e meio período</p></div></div>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <span class="sof-brandbar__status" id="conn" data-state="busy"><i></i><span>Conectando ao sof_lote…</span></span>
+    <span class="sof-brandbar__status" id="quem" hidden></span><a class="sof-btn sof-btn--on-brand sof-btn--sm" id="btnSair" href="/api/auth/sair" hidden>Sair</a>
+    <button class="sof-btn sof-btn--on-brand sof-btn--sm" id="btnSync" type="button">Atualizar da Tuya <span class="sof-cost" style="color:inherit" id="costSync"></span></button>
+  </div>
+</header>
+
+<style>
+.wrap{max-width:1240px;margin:0 auto;padding:var(--space-5) max(16px,3vw) 96px;display:flex;flex-direction:column;gap:var(--space-5)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:var(--space-3)}
+.sof-figure{background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-md);padding:var(--space-3) var(--space-4);display:flex;flex-direction:column;gap:2px;margin:0}
+.sof-figure dt,.sof-figure small{font-size:13px;color:var(--color-text-muted)}
+.sof-figure dd{margin:0;font:700 26px/1.15 var(--font-display);font-variant-numeric:tabular-nums}
+.sof-meter{height:6px;border-radius:var(--radius-pill);background:var(--color-surface-sunk);border:1px solid var(--color-border);overflow:hidden;max-width:220px;margin-top:4px}
+.sof-meter i{display:block;height:100%;background:var(--color-brand-2);min-width:2px}.sof-meter--warn i{background:var(--status-warn)}.sof-meter--crit i{background:var(--status-crit)}
+.sof-seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--color-border-control);border-radius:var(--radius-sm);overflow:hidden;background:var(--color-surface)}
+.sof-seg button{border:0;border-left:1px solid var(--color-border);background:none;padding:7px var(--space-3);font:inherit;font-size:14px;color:var(--color-text);cursor:pointer;min-height:40px}
+.sof-seg button:first-child{border-left:0}.sof-seg button[aria-pressed="true"]{background:var(--color-brand);color:var(--color-on-brand)}
+.tabs{font-family:var(--font-display);font-weight:600}
+.sof-banner{border-radius:var(--radius-md);padding:var(--space-3) var(--space-4);display:flex;flex-direction:column;gap:2px}
+.sof-banner b{font:700 16px var(--font-display)}
+.sof-banner--warn{background:var(--status-warn-bg);color:var(--status-warn)}.sof-banner--crit{background:var(--status-crit-bg);color:var(--status-crit)}.sof-banner--ok{background:var(--status-ok-bg);color:var(--status-ok)}
+.sof-banner__actions{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-2)}
+</style>
+<main class="wrap">
+  <section class="panel" id="login" hidden><div class="pbody" style="align-items:flex-start;padding:32px 24px">
+    <h2 style="font:700 26px/30px var(--font-display);margin:0">Entre para usar a Central</h2>
+    <p class="muted" style="margin:0;max-width:60ch">Acesso só com conta Google @sof.eco.br. Quem não tem papel definido entra só para consultar.</p>
+    <p class="sof-why" id="loginErro"></p>
+    <a class="sof-btn sof-btn--primary" href="/api/auth/entrar">Entrar com Google</a></div></section>
+  <div id="pageBanner"></div>
+  <dl class="figs" id="figs" aria-live="polite">
+    <div class="sof-figure"><dt>Lojas liberadas para escrita</dt><dd id="fLib">–</dd><small id="fLibS"> </small></div>
+    <div class="sof-figure"><dt>Acionamentos ativos</dt><dd id="fAcion">–</dd><small id="fAcionS"> </small></div>
+    <div class="sof-figure"><dt>Meios períodos programados</dt><dd id="fMP">–</dd><small id="fMPS"> </small></div>
+    <div class="sof-figure"><dt>Chamadas Tuya no mês</dt><dd id="fCham">–</dd><div class="sof-meter" id="fMeter"><i style="width:0"></i></div><small id="fChamS"> </small></div>
+  </dl>
+  <nav class="sof-seg tabs" aria-label="Áreas" id="tabs">
+    <button type="button" data-tab="automacoes">Automações</button>
+    <button type="button" data-tab="cenas">Cenas padrão</button>
+    <button type="button" data-tab="meio">Meio período</button>
+    <button type="button" data-tab="historico">Histórico</button>
+  </nav>
+
+<style>
+.panel{background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);overflow:hidden}
+.phead{padding:var(--space-4) var(--space-5);display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:flex-end;justify-content:space-between;border-bottom:1px solid var(--color-border)}
+.phead h2{font:700 20px/26px var(--font-display);margin:0}.phead p{margin:2px 0 0;color:var(--color-text-muted);font-size:13px;max-width:70ch}
+.pbody{padding:var(--space-4) var(--space-5);display:flex;flex-direction:column;gap:var(--space-4)}
+.row{display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:flex-end}
+.sof-chips{display:flex;flex-wrap:wrap;gap:6px}
+.sof-chip{border:1px solid var(--color-border-strong);background:var(--color-surface);border-radius:var(--radius-pill);padding:2px var(--space-3);font:inherit;font-size:13px;color:var(--color-text-muted);display:inline-flex;gap:6px;align-items:baseline;cursor:pointer;min-height:32px;align-items:center}
+.sof-chip b{font:700 13px var(--font-display);color:var(--color-text);font-variant-numeric:tabular-nums}
+.sof-chip[aria-pressed="true"]{background:var(--color-brand);border-color:var(--color-brand);color:var(--color-on-brand)}.sof-chip[aria-pressed="true"] b{color:var(--color-action)}
+.sof-field{display:flex;flex-direction:column;gap:var(--space-1);font-size:13px;color:var(--color-text-muted)}
+.sof-field select,.sof-field input{background:var(--color-surface);border:1px solid var(--color-border-control);border-radius:var(--radius-sm);padding:8px var(--space-3);color:var(--color-text);font:inherit;font-size:16px;min-height:40px;max-width:100%}
+.sof-field__help{font-size:12px}
+.sof-btn{position:relative;display:inline-flex;align-items:center;gap:var(--space-2);border:1px solid var(--color-border-control);background:var(--color-surface);color:var(--color-text);border-radius:var(--radius-sm);padding:var(--space-2) var(--space-4);font:600 14px/1.3 var(--font-display);cursor:pointer;min-height:40px}
+.sof-btn:hover:not([disabled]){border-color:var(--color-brand-2)}
+.sof-btn--primary{background:var(--color-action);border-color:var(--color-action);color:var(--color-on-action);font-weight:700}
+.sof-btn--primary:hover:not([disabled]){background:var(--color-action-hover);border-color:var(--color-action-hover)}
+.sof-btn--primary .sof-cost{color:var(--color-on-action);opacity:.8}
+.sof-btn--danger{color:var(--data-off);border-color:var(--data-off)}
+.sof-btn--on-brand{background:transparent;color:var(--color-on-brand);border-color:var(--color-on-brand-muted)}
+.sof-btn--on-brand:hover:not([disabled]){border-color:var(--color-action);color:var(--color-action)}
+.sof-btn--sm{padding:var(--space-1) var(--space-3);font-size:13px;min-height:34px}
+.sof-btn[disabled]{opacity:.45;cursor:not-allowed}
+.sof-btn[aria-busy="true"]{color:transparent;pointer-events:none}.sof-btn[aria-busy="true"]>*{visibility:hidden}
+.sof-btn[aria-busy="true"]::after{content:"";position:absolute;inset:0;margin:auto;width:16px;height:16px;border-radius:50%;border:2px solid var(--color-text-muted);border-right-color:transparent;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.sof-why{font-size:12px;color:var(--status-warn)}
+.sof-tag{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;color:var(--color-text-muted);white-space:nowrap}
+.sof-tag::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--status-idle);flex:none}
+.sof-tag--ok{color:var(--status-ok)}.sof-tag--ok::before{background:var(--status-ok)}.sof-tag--warn{color:var(--status-warn)}.sof-tag--warn::before{background:var(--status-warn)}.sof-tag--crit{color:var(--status-crit)}.sof-tag--crit::before{background:var(--status-crit)}
+.muted{color:var(--color-text-muted)}.small{font-size:13px}.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+table{width:100%;border-collapse:collapse}th,td{padding:8px 10px;border-bottom:1px solid var(--color-border);text-align:left;vertical-align:top}
+th{font:600 13px var(--font-cond);color:var(--color-text-muted)}
+.scroll{overflow-x:auto}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--color-border)}.stack td{display:flow-root;border:0;padding:2px 0;padding-inline-start:7.5em}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--color-text-muted)}.stack td:empty{display:none}.stack td.num{text-align:start}}
+</style>
+
+  <!-- AUTOMAÇÕES -->
+  <section class="panel" data-view="automacoes" hidden>
+    <div class="phead"><div><h2>Automações por loja</h2><p>Abra uma loja para marcar automações uma a uma, ou use a ação por filtro para todas as lojas visíveis. Nada muda sem a prévia e a sua confirmação.</p></div></div>
+    <div class="pbody">
+      <div class="row">
+        <label class="sof-field" style="flex:1 1 220px">Buscar loja<input id="qLoja" type="search" placeholder="Nome, código ou cidade"></label>
+        <div><div class="small muted" style="margin-bottom:4px">UF</div><div class="sof-chips" id="chipsUF"></div></div>
+      </div>
+      <details class="bulk" id="bulkBox">
+        <summary>Ação por filtro nas <b id="nVis">0</b> lojas visíveis</summary>
+        <div class="row" style="margin-top:12px">
+          <div><div class="small muted" style="margin-bottom:4px">Ação</div><div class="sof-seg" id="segAcao"><button type="button" data-v="desligar" aria-pressed="true">Desligar</button><button type="button" data-v="ligar">Ligar</button></div></div>
+          <div><div class="small muted" style="margin-bottom:4px">Tipos</div><div class="sof-chips" id="chipsTipo"></div></div>
+          <label class="sof-field" style="flex:1 1 200px">Nome contém (opcional)<input id="qNome" placeholder="Ex.: Tarde 2"></label>
+          <button class="sof-btn sof-btn--primary" id="btnFiltro" type="button">Ver prévia</button>
+        </div>
+      </details>
+      <div id="lojas"></div>
+    </div>
+  </section>
+<style>
+.bulk{border:1px solid var(--color-border);border-radius:var(--radius-md);background:var(--color-surface-sunk);padding:var(--space-3) var(--space-4)}
+.bulk summary{cursor:pointer;font:600 15px var(--font-display);min-height:28px}
+.loja{border-top:1px solid var(--color-border)}
+.loja>summary{list-style:none;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;padding:12px 4px;cursor:pointer;align-items:center}
+.loja>summary::-webkit-details-marker{display:none}
+.loja>summary:hover .lnome{text-decoration:underline;text-decoration-color:var(--color-action);text-decoration-thickness:2px;text-underline-offset:4px}
+.lnome{font:600 16px/22px var(--font-display)}.lzona{font:600 13px var(--font-cond);color:var(--color-text-muted)}
+.lmeta{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:flex-end;font-size:13px}
+.ldet{padding:0 4px 16px}
+.chk{width:20px;height:20px;accent-color:var(--color-brand-2)}
+.selbar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:5;background:var(--color-brand);color:var(--color-on-brand);border-radius:var(--radius-md);box-shadow:var(--shadow-toast);border-left:4px solid var(--color-action);padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;width:min(680px,calc(100% - 24px))}
+.selbar[hidden],#pageBanner:empty{display:none}
+#pageBanner{display:flex;flex-direction:column;gap:8px}
+@media(max-width:600px){.loja>summary{grid-template-columns:1fr}.lmeta{justify-content:flex-start}}
+</style>
+
+  <!-- CENAS -->
+  <section class="panel" data-view="cenas" hidden>
+    <div class="phead"><div><h2>Atualizar cena padrão</h2><p>Muda a temperatura e/ou o vento de todas as máquinas da cena nas lojas marcadas. Cenas feitas no app com teclas IR prontas não podem ser gravadas pela API e aparecem como ignoradas.</p></div></div>
+    <div class="pbody">
+      <div class="row">
+        <div><div class="small muted" style="margin-bottom:4px">Perfil</div><div class="sof-seg" id="segPerfil"></div></div>
+        <label class="sof-field" style="width:150px">Temperatura (°C)<input id="cTemp" type="number" min="16" max="30" inputmode="numeric" placeholder="Não mudar"></label>
+        <div><div class="small muted" style="margin-bottom:4px">Vento</div><div class="sof-seg" id="segVento"></div></div>
+      </div>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div class="small"><b id="nCenasSel">0</b> lojas marcadas <span class="muted" id="cFiltroInfo"></span></div>
+        <div class="row"><button class="sof-btn sof-btn--sm" id="cTodas" type="button">Marcar liberadas com o perfil</button><button class="sof-btn sof-btn--sm" id="cNenhuma" type="button">Limpar</button></div>
+      </div>
+      <div class="lojagrid" id="cLojas"></div>
+      <div class="row"><button class="sof-btn sof-btn--primary" id="btnCenas" type="button">Ver prévia <span class="sof-cost" id="cCost"></span></button><span class="sof-why" id="cWhy"></span></div>
+    </div>
+  </section>
+<style>
+.lojagrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:6px}
+.lpick{display:flex;gap:10px;align-items:center;border:1px solid var(--color-border);border-radius:var(--radius-md);padding:8px 12px;background:var(--color-surface);cursor:pointer;min-height:44px}
+.lpick:has(input:checked){border-color:var(--color-brand-2);background:var(--color-selected)}
+.lpick:has(input:disabled){opacity:.55;cursor:not-allowed}
+.lpick span{display:flex;flex-direction:column;line-height:1.25;overflow:hidden}.lpick b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lpick small{font-size:12px;color:var(--color-text-muted)}
+</style>
+
+  <!-- MEIO PERÍODO -->
+  <section class="panel" data-view="meio" hidden>
+    <div class="phead"><div><h2>Meio período</h2><p>Desligamento antecipado num dia. A partir do corte, os acionamentos que ligariam ou mudariam temperatura ficam pausados; no corte a loja desliga; no horário de religar a própria Tuya volta tudo ao normal. Varreduras, fechamento e vazamento continuam ativos.</p></div></div>
+    <div class="pbody">
+      <div class="row">
+        <label class="sof-field" style="flex:1 1 200px">Nome<input id="mNome" value="Meio período" maxlength="40"></label>
+        <label class="sof-field">Dia<input id="mData" type="date"></label>
+        <label class="sof-field">Desligar às<input id="mCorte" type="time" value="14:00"></label>
+        <label class="sof-field">Religar às<input id="mReligar" type="time" value="23:50"><span class="sof-field__help">Padrão 23:50 do mesmo dia</span></label>
+      </div>
+      <div class="sof-banner sof-banner--warn" id="mEditInfo" hidden></div>
+      <label class="row small" style="align-items:center;gap:8px;min-height:40px"><input type="checkbox" class="chk" id="mOff" checked>Disparar a cena de desligar no corte</label>
+      <div id="mOnde"><div class="row">
+        <div><div class="small muted" style="margin-bottom:4px">Onde</div><div class="sof-seg" id="segEscopo"><button type="button" data-v="loja" aria-pressed="true">Lojas</button><button type="button" data-v="cidade">Cidades</button><button type="button" data-v="uf">UFs</button><button type="button" data-v="todas">Todas</button></div></div>
+      </div>
+      <div id="mAlvo" style="margin-top:12px"></div></div>
+      <div class="row"><button class="sof-btn sof-btn--primary" id="btnMP" type="button">Ver prévia <span class="sof-cost" id="mCost"></span></button><span class="sof-why" id="mWhy"></span></div>
+    </div>
+    <div class="phead" style="border-top:1px solid var(--color-border)"><div><h2>Programados</h2><p>Depois do horário de religar, a conferência religa o que faltou e apaga o que foi criado só para o dia.</p></div><button class="sof-btn sof-btn--sm" id="btnConferir" type="button">Conferir pendentes</button></div>
+    <div class="pbody"><div class="scroll"><table class="stack" id="tMP"><thead><tr><th>Nome</th><th>Dia</th><th>Corte</th><th>Religa</th><th>Lojas</th><th>Situação</th><th></th></tr></thead><tbody></tbody></table></div></div>
+  </section>
+
+  <!-- HISTÓRICO -->
+  <section class="panel" data-view="historico" hidden>
+    <div class="phead"><div><h2>Lotes executados</h2><p>Lotes de automações e de cenas guardam uma foto do antes e podem ser desfeitos uma vez.</p></div></div>
+    <div class="pbody"><div class="scroll"><table class="stack" id="tLotes"><thead><tr><th>Quando</th><th>Lote</th><th class="num">Alterados</th><th></th></tr></thead><tbody></tbody></table></div></div>
+    <div class="phead" style="border-top:1px solid var(--color-border)"><div><h2>Registro</h2></div></div>
+    <div class="pbody"><div class="scroll"><table class="stack" id="tHist"><thead><tr><th>Quando</th><th>O quê</th><th>Resultado</th><th class="num">Chamadas</th></tr></thead><tbody></tbody></table></div></div>
+  </section>
+
+<style>
+.plano{border:2px solid var(--color-brand-2);border-radius:var(--radius-lg);background:var(--color-surface);scroll-margin-top:16px}
+.plano .phead{background:var(--color-selected)}
+.sof-day{position:relative;height:58px;border:1px solid var(--color-border);border-radius:var(--radius-md);background:var(--color-surface-sunk);overflow:hidden}
+.sof-day__tick{position:absolute;top:0;bottom:18px;width:1px;background:var(--color-border)}
+.sof-day__hour{position:absolute;bottom:3px;font-size:12px;color:var(--color-text-muted);transform:translateX(-50%);font-variant-numeric:tabular-nums}
+.sof-day__ev{position:absolute;top:10px;height:22px;width:6px;margin-left:-3px;border-radius:3px;background:var(--color-brand-2)}
+.sof-day__ev--paused{background:repeating-linear-gradient(135deg,var(--data-off) 0 2px,transparent 2px 4px);border:1px solid var(--data-off)}
+.sof-day__cut{position:absolute;top:0;bottom:18px;width:2px;background:var(--data-off)}
+.sof-day__after{position:absolute;top:0;bottom:18px;right:0;background:var(--data-off-bg);opacity:.7}
+.sof-day__lbl{position:absolute;top:2px;font:600 12px var(--font-cond);color:var(--data-off);padding-left:4px;white-space:nowrap}
+.mpcard{border-top:1px solid var(--color-border);padding:14px 0;display:flex;flex-direction:column;gap:8px}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--color-text-muted)}
+.legend i{display:inline-block;width:10px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-2px}
+ul.plain{margin:0;padding-left:18px}ul.plain li{margin:2px 0}
+.sof-toast{position:fixed;right:16px;bottom:16px;z-index:9;background:var(--color-brand);color:var(--color-on-brand);padding:12px 16px;border-radius:var(--radius-md);box-shadow:var(--shadow-toast);border-left:4px solid var(--color-action);max-width:min(460px,calc(100% - 32px))}
+.sof-toast--crit{border-left-color:#F49389}
+</style>
+  <section class="plano" id="plano" hidden aria-live="polite"></section>
+</main>
+<div class="selbar" id="selbar" hidden><span><b id="nSel">0</b> automações marcadas</span><button class="sof-btn sof-btn--primary sof-btn--sm" id="selOff" type="button">Desligar marcadas</button><button class="sof-btn sof-btn--on-brand sof-btn--sm" id="selOn" type="button">Ligar marcadas</button><button class="sof-btn sof-btn--on-brand sof-btn--sm" id="selClr" type="button">Limpar</button></div>
+<div class="sof-toast" id="toast" role="status" hidden></div>
+
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+<script>
+{
+const SRV = "host:sof_lote";
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const fmt = n => Number(n || 0).toLocaleString("pt-BR");
+const dm = s => s ? s.slice(8,10) + "/" + s.slice(5,7) : "";
+const dt = s => s ? dm(s.slice(0,10)) + " " + s.slice(11,16) : "–";
+const TIPOS = {acionamento:"Acionamentos", desligamento:"Desligamentos", vazamento:"Vazamento"};
+const PERFIS = ["T-HIGH","T-MEDIUM","T-LOW","T-FREEZER"];
+const VENTOS = [["", "Não mudar"],["0","Auto"],["1","Baixo"],["2","Médio"],["3","Forte"]];
+const S = {mcp:null, lojas:[], uf:null, tipos:new Set(["acionamento"]), acao:"desligar", sel:new Map(), det:{},
+  perfil:"T-HIGH", vento:"", cSel:new Set(), escopo:"loja", mAlvo:new Set(), plano:null, status:null};
+
+let toastT;
+function toast(msg, crit){ const t=$("#toast"); t.textContent=msg; t.className="sof-toast"+(crit?" sof-toast--crit":""); t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true, 6000); }
+function conn(state, txt){ const c=$("#conn"); c.dataset.state=state; c.querySelector("span").textContent=txt; }
+function msgErro(e){
+  const m = {server_not_connected:S.modo==="web"?"Sem conexão com o servidor.":"O servidor sof_lote não está rodando. Abra este painel no app Claude do PC onde o sof_lote foi instalado.",
+    cancelled:"Ação cancelada no app Claude.", approval_required:"A ação precisa da sua aprovação no app Claude.",
+    not_in_manifest:"Este painel não tem permissão para essa ação.", held_export:e.message||"Conectores indisponíveis nesta visualização."}[e?.code];
+  return m || String(e?.message || e).replace(/^Error executing tool \w+:\s*/,"");
+}
+async function call(tool, input={}){
+  if(S.modo==="web"){
+    const r = await fetch("/api/ferramenta/"+tool, {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json","X-SOF":"1"}, body:JSON.stringify(input)});
+    if(r.status===401){ mostrarLogin(); throw {message:"Sessão expirada. Entre de novo."}; }
+    const j = await r.json().catch(()=>({ok:false, erro:"Resposta inválida do servidor ("+r.status+")."}));
+    if(!r.ok || !j.ok) throw {code:"tool_error", message:j.erro||("Erro "+r.status)};
+    return j.resultado;
+  }
+  if(!S.mcp) throw {code:"server_not_connected"};
+  const r = await S.mcp.callTool(SRV, tool, input, {cache:false});
+  const v = r.payload;  // listas chegam embrulhadas como {result:[...]}
+  return v && !Array.isArray(v) && typeof v==="object" && Object.keys(v).length===1 && Array.isArray(v.result) ? v.result : v;
+}
+async function busy(btn, fn){ btn && btn.setAttribute("aria-busy","true"); try{ return await fn(); } catch(e){ toast(msgErro(e), true); } finally{ btn && btn.removeAttribute("aria-busy"); } }
+
+/* ---------- abas ---------- */
+function tab(){ const t = (location.hash||"#automacoes").slice(1); const ok=["automacoes","cenas","meio","historico"].includes(t)?t:"automacoes";
+  $$("[data-view]").forEach(s=>s.hidden = s.dataset.view!==ok); $$("#tabs button").forEach(b=>b.setAttribute("aria-pressed", b.dataset.tab===ok));
+  if(ok==="historico") loadHist(); if(ok==="meio") loadMP(); selbar(); }
+$("#tabs").addEventListener("click", e=>{ const b=e.target.closest("button"); if(b) location.hash=b.dataset.tab; });
+addEventListener("hashchange", tab);
+
+/* ---------- números ---------- */
+function figs(){
+  const l=S.lojas, st=S.status||{};
+  $("#fLib").textContent = `${(st.liberadas||[]).length} de ${l.length}`;
+  $("#fLibS").textContent = (st.liberadas||[]).slice(0,3).join(", ") + ((st.liberadas||[]).length>3?"…":"");
+  const at=l.reduce((a,x)=>a+(x.contagem?.acionamento_ativas||0),0), tot=l.reduce((a,x)=>a+(x.contagem?.acionamento||0),0);
+  $("#fAcion").textContent = `${fmt(at)} de ${fmt(tot)}`;
+  $("#fAcionS").textContent = st.inventario_em ? "retrato de " + dt(st.inventario_em) : "atualize da Tuya para carregar";
+  const mps = new Set(l.flatMap(x=>(x.meio_periodo||[]).map(m=>m.id)));
+  $("#fMP").textContent = mps.size; $("#fMPS").textContent = mps.size ? "em " + l.filter(x=>x.meio_periodo?.length).length + " lojas" : "nenhum";
+  const ch=st.chamadas_mes||0, pct=Math.min(100, ch/53900*100);
+  $("#fCham").textContent = fmt(ch); $("#fChamS").textContent = `US$ ${(st.custo_mes_usd||0).toFixed(4).replace(".",",")} de US$ 0,20`;
+  $("#fMeter").className="sof-meter"+(pct>=80?" sof-meter--crit":pct>=50?" sof-meter--warn":""); $("#fMeter i").style.width=pct+"%";
+  $("#costSync").textContent = `${l.length*2} chamadas`;
+}
+
+/* ---------- automações ---------- */
+function visiveis(){ const q=$("#qLoja").value.trim().toLowerCase();
+  return S.lojas.filter(l=>(!S.uf||l.uf===S.uf) && (!q || `${l.nome} ${l.codigo} ${l.cidade}`.toLowerCase().includes(q))); }
+function chipsUF(){ const ufs=[...new Set(S.lojas.map(l=>l.uf).filter(Boolean))].sort();
+  $("#chipsUF").innerHTML = [`<button type="button" class="sof-chip" data-uf="" aria-pressed="${!S.uf}">Todas <b>${S.lojas.length}</b></button>`,
+    ...ufs.map(u=>`<button type="button" class="sof-chip" data-uf="${esc(u)}" aria-pressed="${S.uf===u}">${esc(u)} <b>${S.lojas.filter(l=>l.uf===u).length}</b></button>`)].join("");
+  $("#chipsTipo").innerHTML = Object.entries(TIPOS).map(([k,v])=>`<button type="button" class="sof-chip" data-t="${k}" aria-pressed="${S.tipos.has(k)}">${v}</button>`).join(""); }
+$("#chipsUF").addEventListener("click", e=>{ const b=e.target.closest("[data-uf]"); if(!b) return; S.uf=b.dataset.uf||null; chipsUF(); renderLojas(); renderCLojas(); });
+$("#chipsTipo").addEventListener("click", e=>{ const b=e.target.closest("[data-t]"); if(!b) return; S.tipos.has(b.dataset.t)?S.tipos.delete(b.dataset.t):S.tipos.add(b.dataset.t); chipsUF(); });
+$("#segAcao").addEventListener("click", e=>{ const b=e.target.closest("button"); if(!b) return; S.acao=b.dataset.v; $$("#segAcao button").forEach(x=>x.setAttribute("aria-pressed", x===b)); });
+$("#qLoja").addEventListener("input", ()=>{ renderLojas(); renderCLojas(); });
+
+function renderLojas(){
+  const vis=visiveis(); $("#nVis").textContent=vis.length;
+  if(!S.lojas.length){ $("#lojas").innerHTML=`<p class="muted">Nenhuma loja carregada ainda.</p>`; return; }
+  if(!vis.length){ $("#lojas").innerHTML=`<p class="muted">Nenhuma loja com esse filtro.</p>`; return; }
+  const grupos={}; vis.forEach(l=>(grupos[`${l.uf||"–"} · ${l.cidade||""}`]??=[]).push(l));
+  $("#lojas").innerHTML = Object.keys(grupos).sort().map(g=>`<div class="lzona" style="margin:16px 0 0">${esc(g)}</div>`+grupos[g].map(l=>{
+    const c=l.contagem||{}, mp=l.meio_periodo||[];
+    return `<details class="loja" data-hid="${esc(l.home_id)}" ${S.det[l.home_id]?.open?"open":""}><summary>
+      <div><div class="lnome">${esc(l.codigo?l.codigo+" · ":"")}${esc(l.nome)}</div>
+      <div class="small muted">${l.erro?`<span class="sof-tag sof-tag--crit">Erro na leitura: ${esc(l.erro)}</span>`:l.atualizado_em?"lido em "+dt(l.atualizado_em):"ainda não lido da Tuya"}</div></div>
+      <div class="lmeta"><span>Acionamentos <b>${c.acionamento_ativas||0}/${c.acionamento||0}</b></span><span>Desligamentos <b>${c.desligamento_ativas||0}/${c.desligamento||0}</b></span>
+      ${mp.length?`<span class="sof-tag sof-tag--warn">Meio período ${esc(dm(mp[0].data))} ${esc(mp[0].corte)}</span>`:""}
+      <span class="sof-tag ${l.liberada?"sof-tag--ok":""}">${l.liberada?"Liberada":"Só leitura"}</span></div></summary>
+      <div class="ldet" id="det-${esc(l.home_id)}">${S.det[l.home_id]?.html||'<p class="muted small">Carregando…</p>'}</div></details>`}).join("")).join("");
+}
+$("#lojas").addEventListener("toggle", async e=>{
+  const d=e.target; if(!d.matches?.("details.loja")) return; const hid=d.dataset.hid; S.det[hid]={...(S.det[hid]||{}), open:d.open};
+  if(d.open && !S.det[hid].dados){ try{ S.det[hid].dados = await call("loja_detalhe",{home_id:hid}); renderDet(hid); }catch(err){ $("#det-"+hid).innerHTML=`<p class="sof-why">${esc(msgErro(err))}</p>`; } }
+}, true);
+function renderDet(hid){
+  const l=S.det[hid].dados, auts=(l.automacoes||[]).filter(a=>a.tipo!=="sistema");
+  const tag=a=>a.ativa?`<span class="sof-tag sof-tag--ok">Ativa</span>`:`<span class="sof-tag">Desativada</span>`;
+  const html = !auts.length?`<p class="muted small">Sem automações no último retrato. Use "Atualizar da Tuya".</p>`:
+   `<div class="row" style="margin:4px 0 8px"><button type="button" class="sof-btn sof-btn--sm" data-marcar="acionamento">Marcar acionamentos</button><button type="button" class="sof-btn sof-btn--sm" data-marcar="desligamento">Marcar desligamentos e varreduras</button><button type="button" class="sof-btn sof-btn--sm" data-marcar="*">Marcar todas</button><button type="button" class="sof-btn sof-btn--sm" data-marcar="">Desmarcar todas</button></div>
+   <div class="scroll"><table class="stack"><thead><tr><th></th><th>Automação</th><th>Tipo</th><th>Horários</th><th>Situação</th></tr></thead><tbody>${auts.map(a=>{
+    const k=hid+"|"+a.id; const hs=(a.horarios||[]).map(h=>h.time).join(", ") || (a.gatilho==="sensor"?"sensor":"–");
+    return `<tr><td><input type="checkbox" class="chk" data-k="${esc(k)}" aria-label="Marcar ${esc(a.nome)}" ${S.sel.has(k)?"checked":""} ${l.liberada?"":"disabled"}></td>
+     <td>${esc(a.nome)}${a.cenas?.length?`<div class="small muted">dispara ${esc(a.cenas.filter(Boolean).join(", "))}</div>`:""}</td><td>${esc(a.tipo)}</td><td class="small">${esc(hs)}</td><td>${tag(a)}</td></tr>`}).join("")}</tbody></table></div>
+   ${l.liberada?"":`<p class="sof-why">Loja só leitura: libere em apps/bulk_ops_service/liberacoes.env.</p>`}`;
+  S.det[hid].html=html; const el=$("#det-"+hid); if(el) el.innerHTML=html;
+}
+$("#lojas").addEventListener("change", e=>{ const k=e.target.dataset?.k; if(!k) return; e.target.checked?S.sel.set(k,true):S.sel.delete(k); selbar(); S.det[k.split("|")[0]].html=null; renderDet(k.split("|")[0]); });
+$("#lojas").addEventListener("click", e=>{ const b=e.target.closest("[data-marcar]"); if(!b) return; const hid=b.closest("details").dataset.hid; const l=S.det[hid].dados; if(!l.liberada) return;
+  const m=b.dataset.marcar;
+  (l.automacoes||[]).filter(a=>a.tipo!=="sistema").forEach(a=>{ const k=hid+"|"+a.id; if(!m) S.sel.delete(k); else if(m==="*"||a.tipo===m) S.sel.set(k,true); }); renderDet(hid); selbar(); });
+function selbar(){ $("#nSel").textContent=S.sel.size; $("#selbar").hidden=!S.sel.size || !["","#automacoes"].includes(location.hash); }
+const selecao=()=>[...S.sel.keys()].map(k=>{ const [home_id,automation_id]=k.split("|"); return {home_id,automation_id}; });
+$("#selOff").onclick=e=>busy(e.target, async()=>mostrarPlano(await call("planejar_automacoes",{acao:"desligar",selecao:selecao()})));
+$("#selOn").onclick=e=>busy(e.target, async()=>mostrarPlano(await call("planejar_automacoes",{acao:"ligar",selecao:selecao()})));
+$("#selClr").onclick=()=>{ S.sel.clear(); selbar(); Object.keys(S.det).forEach(h=>S.det[h].dados&&renderDet(h)); };
+$("#btnFiltro").onclick=e=>busy(e.target, async()=>{
+  if(!S.tipos.size) throw new Error("Escolha ao menos um tipo.");
+  mostrarPlano(await call("planejar_automacoes",{acao:S.acao, filtros:{home_ids:visiveis().map(l=>l.home_id), tipos:[...S.tipos], nome_contem:$("#qNome").value.trim()||null}})); });
+
+/* ---------- cenas ---------- */
+$("#segPerfil").innerHTML = PERFIS.map(p=>`<button type="button" data-v="${p}" aria-pressed="${p===S.perfil}">${p}</button>`).join("");
+$("#segVento").innerHTML = VENTOS.map(([v,t])=>`<button type="button" data-v="${v}" aria-pressed="${v===S.vento}">${t}</button>`).join("");
+$("#segPerfil").onclick=e=>{ const b=e.target.closest("button"); if(!b) return; S.perfil=b.dataset.v; $$("#segPerfil button").forEach(x=>x.setAttribute("aria-pressed",x===b)); renderCLojas(); };
+$("#segVento").onclick=e=>{ const b=e.target.closest("button"); if(!b) return; S.vento=b.dataset.v; $$("#segVento button").forEach(x=>x.setAttribute("aria-pressed",x===b)); cCheck(); };
+function renderCLojas(){
+  const vis=visiveis(); $("#cFiltroInfo").textContent = S.uf||$("#qLoja").value ? "(filtro da aba Automações aplicado)" : "";
+  $("#cLojas").innerHTML = vis.map(l=>{ const tem=(l.perfis||[]).includes(S.perfil), ok=l.liberada&&tem;
+    if(!ok) S.cSel.delete(l.home_id);
+    return `<label class="lpick"><input type="checkbox" class="chk" data-c="${esc(l.home_id)}" ${S.cSel.has(l.home_id)?"checked":""} ${ok?"":"disabled"}>
+    <span><b>${esc(l.codigo?l.codigo+" · ":"")}${esc(l.nome)}</b><small>${!l.liberada?"só leitura":!tem?(l.atualizado_em?"sem "+S.perfil:"ainda não lida"):esc(l.uf+" · "+l.cidade)}</small></span></label>`}).join("") || `<p class="muted">Nenhuma loja.</p>`;
+  cCheck();
+}
+$("#cLojas").onchange=e=>{ const h=e.target.dataset.c; if(!h) return; e.target.checked?S.cSel.add(h):S.cSel.delete(h); cCheck(); };
+$("#cTodas").onclick=()=>{ visiveis().forEach(l=>{ if(l.liberada&&(l.perfis||[]).includes(S.perfil)) S.cSel.add(l.home_id); }); renderCLojas(); };
+$("#cNenhuma").onclick=()=>{ S.cSel.clear(); renderCLojas(); };
+$("#cTemp").oninput=cCheck;
+function cCheck(){ $("#nCenasSel").textContent=S.cSel.size; $("#cCost").textContent=S.cSel.size?`${S.cSel.size} chamadas`:"";
+  const t=$("#cTemp").value; let why="";
+  if(!S.cSel.size) why="Marque ao menos uma loja."; else if(t==="" && S.vento==="") why="Informe a temperatura ou o vento."; else if(t!=="" && (t<16||t>30)) why="Temperatura entre 16 e 30 °C.";
+  $("#cWhy").textContent=why; $("#btnCenas").disabled=!!why; }
+$("#btnCenas").onclick=e=>busy(e.target, async()=>{ const t=$("#cTemp").value;
+  mostrarPlano(await call("planejar_cenas",{perfil:S.perfil, home_ids:[...S.cSel], temperatura:t===""?null:+t, vento:S.vento===""?null:+S.vento})); });
+
+/* ---------- meio período ---------- */
+$("#mData").value = (d=>{d.setDate(d.getDate()+1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`})(new Date());
+$("#segEscopo").onclick=e=>{ const b=e.target.closest("button"); if(!b) return; S.escopo=b.dataset.v; S.mAlvo.clear(); $$("#segEscopo button").forEach(x=>x.setAttribute("aria-pressed",x===b)); renderMAlvo(); };
+function renderMAlvo(){
+  const lib=S.lojas.filter(l=>l.liberada); let html="";
+  if(S.escopo==="todas") html=`<p class="small muted">Todas as ${S.lojas.length} lojas; as sem liberação aparecem como bloqueadas na prévia.</p>`;
+  else if(S.escopo==="loja") html=`<div class="lojagrid">${S.lojas.map(l=>`<label class="lpick"><input type="checkbox" class="chk" data-m="${esc(l.home_id)}" ${S.mAlvo.has(l.home_id)?"checked":""} ${l.liberada?"":"disabled"}><span><b>${esc(l.codigo?l.codigo+" · ":"")}${esc(l.nome)}</b><small>${l.liberada?esc(l.uf+" · "+l.cidade):"só leitura"}</small></span></label>`).join("")}</div>`;
+  else { const k=S.escopo==="uf"?"uf":"cidade"; const vs=[...new Set(S.lojas.map(l=>l[k]).filter(Boolean))].sort();
+    html=`<div class="sof-chips">${vs.map(v=>`<button type="button" class="sof-chip" data-m="${esc(v)}" aria-pressed="${S.mAlvo.has(v)}">${esc(v)} <b>${lib.filter(l=>l[k]===v).length}</b></button>`).join("")}</div><p class="small muted">Número = lojas liberadas.</p>`; }
+  $("#mAlvo").innerHTML=html; mCheck();
+}
+$("#mAlvo").addEventListener("click", e=>{ const b=e.target.closest("button[data-m]"); if(!b) return; const v=b.dataset.m; S.mAlvo.has(v)?S.mAlvo.delete(v):S.mAlvo.add(v); renderMAlvo(); });
+$("#mAlvo").addEventListener("change", e=>{ const v=e.target.dataset?.m; if(!v) return; e.target.checked?S.mAlvo.add(v):S.mAlvo.delete(v); mCheck(); });
+["#mData","#mCorte","#mReligar"].forEach(s=>$(s).addEventListener("input", mCheck));
+function nLojasMP(){ if(S.escopo==="todas") return S.lojas.filter(l=>l.liberada).length; if(S.escopo==="loja") return S.mAlvo.size;
+  const k=S.escopo==="uf"?"uf":"cidade"; return S.lojas.filter(l=>l.liberada&&S.mAlvo.has(l[k])).length; }
+function mCheck(){ const n=S.edit?Object.keys(S.edit.lojas).length:nLojasMP(), c=$("#mCorte").value, r=$("#mReligar").value; let why="";
+  if(!$("#mData").value||!c) why="Informe o dia e o horário de desligar."; else if(r<=c) why="O horário de religar precisa ser depois do corte."; else if(!n) why="Escolha onde aplicar.";
+  $("#mWhy").textContent=why; $("#btnMP").disabled=!!why; $("#mCost").textContent=n?`${n*2} chamadas`:""; }
+$("#btnMP").onclick=e=>busy(e.target.closest("button"), async()=>mostrarPlano(S.edit
+  ? await call("meio_periodo_planejar",{editar_mp_id:S.edit.id, data:$("#mData").value, corte:$("#mCorte").value, religar:$("#mReligar").value, nome:$("#mNome").value.trim()||null, desligar_no_corte:$("#mOff").checked})
+  : await call("meio_periodo_planejar",{data:$("#mData").value, corte:$("#mCorte").value, religar:$("#mReligar").value,
+  escopo:S.escopo, alvo:S.escopo==="todas"?null:[...S.mAlvo], nome:$("#mNome").value.trim()||"Meio período", desligar_no_corte:$("#mOff").checked})));
+async function loadMP(){ try{ const ms=await call("meio_periodo_listar"); S.mps=ms;
+  const sit={programado:["sof-tag--warn","Programado"],em_andamento:["sof-tag--crit","Pendência"],concluido:["sof-tag--ok","Concluído"],cancelado:["","Cancelado"]};
+  $("#tMP tbody").innerHTML = ms.length? ms.map(m=>{ const [cl,tx]=sit[m.status]||["",m.status]; const ativo=["programado","em_andamento"].includes(m.status);
+   return `<tr><td>${esc(m.nome)}</td><td>${esc(dm(m.data))}</td><td>${esc(m.corte)}</td><td>${esc(m.religar)}</td><td class="num">${Object.keys(m.lojas).length}</td>
+    <td><span class="sof-tag ${cl}">${m.precisa_conferir?"Conferir":tx}</span></td><td><div class="row" style="gap:6px;flex-wrap:nowrap">${m.status==="programado"&&!m.precisa_conferir?`<button type="button" class="sof-btn sof-btn--sm" data-edit="${esc(m.id)}">Editar</button>`:""}${ativo?`<button type="button" class="sof-btn sof-btn--danger sof-btn--sm" data-cancel="${esc(m.id)}">Cancelar</button>`:""}</div></td></tr>`}).join("")
+   : `<tr><td colspan="7" class="muted">Nenhum meio período programado.</td></tr>`;
+  const pend=ms.filter(m=>m.precisa_conferir).length;
+  $("#pageBanner").innerHTML = pend?`<div class="sof-banner sof-banner--warn"><b>${pend} meio período aguardando conferência</b><span>O horário de religar já passou. A conferência religa o que faltou e limpa a Tuya.</span><div class="sof-banner__actions"><button type="button" class="sof-btn sof-btn--sm" id="bConf">Conferir agora</button></div></div>`:"";
+  $("#bConf")&&($("#bConf").onclick=e=>conferir(e.target));
+ }catch(e){ $("#tMP tbody").innerHTML=`<tr><td colspan="7" class="sof-why">${esc(msgErro(e))}</td></tr>`; } }
+function editarMP(m){ S.edit=m;
+  if(!m){ $("#mEditInfo").hidden=true; $("#mOnde").hidden=false; $("#btnMP").firstChild.textContent="Ver prévia "; mCheck(); return; }
+  $("#mNome").value=m.nome; $("#mData").value=m.data; $("#mCorte").value=m.corte; $("#mReligar").value=m.religar; $("#mOff").checked=m.desligar_no_corte!==false;
+  $("#mOnde").hidden=true; const n=Object.keys(m.lojas).length;
+  $("#mEditInfo").innerHTML=`<b>Editando: ${esc(m.nome)} (${esc(dm(m.data))})</b><span>${n} loja(s). Mude dia, horários, nome ou o disparo de desligar. Para trocar as lojas, cancele e programe de novo.</span><div class="sof-banner__actions"><button type="button" class="sof-btn sof-btn--sm" id="mSairEd">Sair da edição</button></div>`;
+  $("#mEditInfo").hidden=false; $("#mSairEd").onclick=()=>editarMP(null);
+  $("#btnMP").firstChild.textContent="Ver prévia da edição "; mCheck(); $("#mNome").scrollIntoView({behavior:"smooth",block:"center"}); }
+$("#tMP").addEventListener("click", e=>{ const ed=e.target.closest("[data-edit]"); if(ed){ editarMP((S.mps||[]).find(m=>m.id===ed.dataset.edit)); return; } });
+$("#tMP").addEventListener("click", e=>{ const b=e.target.closest("[data-cancel]"); if(b) busy(b, async()=>mostrarPlano(await call("meio_periodo_cancelar",{mp_id:b.dataset.cancel}))); });
+async function conferir(btn){ await busy(btn, async()=>{ const r=await call("meio_periodo_conferir"); const n=r.conferidos.length, ruins=r.conferidos.filter(x=>!x.ok).length;
+  toast(n?`Conferência feita em ${n} meio período${n>1?"s":""}${ruins?`, ${ruins} com pendência`:""}`:"Nada para conferir agora", ruins>0); await loadMP(); await carregar(false); }); }
+$("#btnConferir").onclick=e=>conferir(e.target);
+
+/* ---------- histórico ---------- */
+async function loadHist(){ try{ const h=await call("historico",{limite:60});
+  $("#tLotes tbody").innerHTML = h.lotes.length? h.lotes.map(l=>`<tr><td>${esc(dt(l.quando))}</td><td>${esc(l.resumo)}${l.desfeito?`<div class="small muted">desfeito</div>`:""}</td><td class="num">${l.alterados}</td>
+    <td>${l.pode_desfazer?`<button type="button" class="sof-btn sof-btn--sm" data-undo="${esc(l.id)}">Desfazer</button>`:""}</td></tr>`).join(""):`<tr><td colspan="4" class="muted">Nenhum lote ainda.</td></tr>`;
+  $("#tHist tbody").innerHTML = h.historico.length? h.historico.map(x=>`<tr><td>${esc(dt(x.quando))}</td><td>${esc(x.resumo||x.tipo)}</td>
+    <td><span class="sof-tag ${x.ok?"sof-tag--ok":"sof-tag--crit"}">${x.ok?"OK":"Com falhas"}</span>${x.feitos!=null?` <span class="small muted">${x.feitos} feitos${x.pulados?`, ${x.pulados} já estavam`:""}</span>`:""}</td><td class="num">${x.chamadas??""}</td></tr>`).join(""):`<tr><td colspan="4" class="muted">Sem registros.</td></tr>`;
+ }catch(e){ $("#tLotes tbody").innerHTML=`<tr><td colspan="4" class="sof-why">${esc(msgErro(e))}</td></tr>`; } }
+$("#tLotes").addEventListener("click", e=>{ const b=e.target.closest("[data-undo]"); if(b) busy(b, async()=>mostrarPlano(await call("desfazer",{lote_id:b.dataset.undo}))); });
+
+/* ---------- plano: prévia, confirmação e resultado ---------- */
+function regua(it, corte, religar){
+  const x=h=>{ const [a,b]=h.split(":").map(Number); return (a*60+b)/1440*100; };
+  const ticks=[0,3,6,9,12,15,18,21,24].map(h=>`<span class="sof-day__tick" style="left:${h/24*100}%"></span>${h%6===0&&h<24&&h>0?`<span class="sof-day__hour" style="left:${h/24*100}%">${h}h</span>`:""}`).join("");
+  const evs=[...it.continuam.filter(a=>a.motivo.startsWith("roda antes")).flatMap(a=>a.horarios.map(h=>[h,0,a.nome])), ...it.pausar.flatMap(a=>a.horarios.map(h=>[h,1,a.nome]))]
+    .map(([h,p,n])=>`<span class="sof-day__ev ${p?"sof-day__ev--paused":""}" style="left:${x(h)}%" title="${esc(h+" "+n)}"></span>`).join("");
+  return `<div class="sof-day" role="img" aria-label="Régua do dia: ${it.pausar.length} acionamentos pausados após ${esc(corte)}">${ticks}<span class="sof-day__after" style="left:${x(corte)}%;width:${x(religar)-x(corte)}%"></span>${evs}<span class="sof-day__cut" style="left:${x(corte)}%"></span><span class="sof-day__lbl" style="left:${x(corte)}%">${esc(corte)}</span></div>`;
+}
+function corpoPlano(p){
+  const bloq = (p.bloqueadas||[]).length? `<div class="sof-banner sof-banner--warn"><b>${p.bloqueadas.length} loja(s) fora do lote</b><ul class="plain">${p.bloqueadas.slice(0,12).map(b=>`<li>${esc(b.loja)}: ${esc(b.motivo)}</li>`).join("")}</ul></div>`:"";
+  if(p.tipo==="meio_periodo"||p.tipo==="editar_meio_periodo") return bloq + `<div class="legend"><span><i style="background:var(--color-brand-2)"></i>roda normalmente</span><span><i style="background:var(--data-off)"></i>pausado no dia</span><span>Desativa às ${esc(p.desativa_as)}, desliga às ${esc(p.corte)}, a Tuya religa às ${esc(p.religar)}</span></div>`+
+    p.itens.map(it=>`<div class="mpcard"><div class="row" style="justify-content:space-between"><b class="lnome">${esc(it.loja)}</b><span class="small muted">${it.cena_off?"desliga com "+esc(it.cena_off.nome):"sem disparo de desligar"}</span></div>${regua(it,p.corte,p.religar)}
+      <div class="small">${it.pausar.length?`<b>Pausa ${it.pausar.length}:</b> ${it.pausar.map(a=>esc(a.nome)+` <span class="muted">(${esc(a.motivo)})</span>`).join("; ")}`:"Nenhum acionamento depois do corte; só desliga."}</div>
+      <details class="small"><summary class="muted">Continuam como estão (${it.continuam.length})</summary><ul class="plain">${it.continuam.map(a=>`<li>${esc(a.nome)} <span class="muted">— ${esc(a.motivo)}</span></li>`).join("")}</ul></details></div>`).join("");
+  if(p.tipo==="cenas") return bloq + tabela(["Loja","Cena","Máquinas","Mudanças","Observação"], p.itens.map(i=>[i.loja,i.nome,i.acs,i.mudancas,(i.avisos||[]).join("; ")]), [2,3])+
+    ((p.ignoradas||[]).length?`<details class="small"><summary class="muted">Ignoradas (${p.ignoradas.length})</summary><ul class="plain">${p.ignoradas.map(i=>`<li>${esc(i.loja)}${i.nome?" · "+esc(i.nome):""}: ${esc(i.motivo)}</li>`).join("")}</ul></details>`:"");
+  if(p.tipo==="cancelar_meio_periodo") return tabela(["Loja","Acionamentos pausados"], p.itens.map(i=>[i.loja,(i.pausadas||[]).length]), [1]);
+  return bloq + (p.ja_no_estado?`<p class="small muted">${p.ja_no_estado} já estavam no estado pedido e ficam de fora.</p>`:"") +
+    tabela(["Loja","Automação","Tipo","Fica"], p.itens.map(i=>[i.loja,i.nome,i.tipo||"",i.para?"Ativa":"Desativada"]), []) +
+    (p.total_itens>p.itens.length?`<p class="small muted">Mostrando ${p.itens.length} de ${p.total_itens}. Todas entram no lote.</p>`:"");
+}
+function tabela(cab, linhas, numCols){ return `<div class="scroll"><table class="stack"><thead><tr>${cab.map((c,i)=>`<th class="${numCols.includes(i)?"num":""}">${esc(c)}</th>`).join("")}</tr></thead><tbody>${linhas.map(l=>`<tr>${l.map((v,i)=>`<td class="${numCols.includes(i)?"num":""}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`; }
+function rotulo(p){ const n=p.total_itens??p.itens.length;
+  return {automacoes:`${p.acao==="ligar"?"Ligar":"Desligar"} ${n} automações`, desfazer_automacoes:`Desfazer: voltar ${n} automações`, cenas:`Gravar ${n} cenas ${p.perfil}`,
+    desfazer_cenas:`Desfazer: voltar ${n} cenas`, meio_periodo:`Programar em ${n} lojas`, editar_meio_periodo:`Salvar edição em ${n} lojas`, cancelar_meio_periodo:`Cancelar em ${n} lojas`}[p.tipo]||"Confirmar"; }
+function mostrarPlano(p){ S.plano=p; const el=$("#plano");
+  el.innerHTML=`<div class="phead"><div><h2>Prévia: ${esc(p.resumo)}</h2><p>Nada foi alterado ainda. Vale até ${esc(p.expira_em.slice(11,16))}.</p></div><span class="sof-cost">cerca de ${fmt(p.chamadas_estimadas)} chamadas</span></div>
+   <div class="pbody">${corpoPlano(p)}<div class="row"><button type="button" class="sof-btn sof-btn--primary" id="pOk">${esc(rotulo(p))} <span class="sof-cost">${fmt(p.chamadas_estimadas)} chamadas</span></button><button type="button" class="sof-btn" id="pNo">Descartar prévia</button></div><div id="pRes"></div></div>`;
+  el.hidden=false; el.scrollIntoView({behavior:"smooth", block:"start"});
+  $("#pNo").onclick=()=>{ el.hidden=true; S.plano=null; };
+  $("#pOk").onclick=e=>busy(e.target, async()=>{ const r=await call("executar",{plano_id:p.id, codigo:p.codigo}); $("#pOk").disabled=true; $("#pNo").textContent="Fechar"; resultado(r); });
+}
+function resultado(r){
+  const f=r.falhas||[];
+  $("#pRes").innerHTML=`<div class="sof-banner ${r.ok?"sof-banner--ok":"sof-banner--crit"}"><b>${r.ok?"Concluído":"Concluído com falhas"}${r.abortado?" (lote interrompido por excesso de erros)":""}</b>
+   <span>${r.feitos} feito(s)${r.pulados?`, ${r.pulados} já estavam assim`:""} · ${r.chamadas} chamadas${r.lote_id&&/automacoes|cenas/.test(r.tipo)&&!/desfazer/.test(r.tipo)?" · pode ser desfeito no Histórico":""}</span>
+   ${f.length?`<ul class="plain">${f.slice(0,20).map(x=>`<li>${esc(x.loja||x.home_id)} · ${esc(x.nome)}: ${esc(x.erro)}</li>`).join("")}</ul>`:""}</div>`;
+  toast((r.ok?"":"Com falhas: ")+r.resumo, !r.ok);
+  if(r.tipo==="automacoes"||r.tipo==="desfazer_automacoes"){ S.sel.clear(); selbar(); }
+  Object.values(S.det).forEach(d=>{ d.dados=null; d.html=null; });
+  if(r.tipo==="editar_meio_periodo"||r.tipo==="cancelar_meio_periodo") editarMP(null);
+  carregar(false).catch(e=>toast(msgErro(e),true)); if(/meio/.test(r.tipo)) loadMP();
+}
+
+/* ---------- carga ---------- */
+async function carregar(atualizar, btn){
+  const run = async()=>{
+    if(atualizar) conn("busy","Lendo a Tuya…");
+    let inv;
+    if(atualizar){  // em partes de 12 lojas: cada parte cabe no tempo de uma chamada
+      const ids=(await call("inventario",{atualizar:false})).lojas.map(l=>l.home_id);
+      for(let i=0;i<ids.length;i+=12){ conn("busy",`Lendo a Tuya… ${Math.min(i+12,ids.length)} de ${ids.length} lojas`); await call("inventario",{atualizar:true, home_ids:ids.slice(i,i+12)}); }
+    }
+    inv=await call("inventario",{atualizar:false}); const st=await call("status");
+    S.lojas=inv.lojas.map(l=>({...l, codigo:l.codigo==="-"?"":(l.codigo||""), cidade:l.cidade||"", uf:l.uf||""})); S.status=st;
+    conn("on", atualizar?"Atualizado agora":S.modo==="web"?"Conectado":"Conectado ao sof_lote");
+    figs(); chipsUF(); renderLojas(); renderCLojas(); renderMAlvo(); selbar();
+    if(atualizar) toast(`Inventário lido da Tuya: ${inv.lojas.length} lojas`);
+  };
+  return btn ? busy(btn, async()=>{ try{ await run(); }catch(e){ conn("on","Conectado ao sof_lote"); throw e; } }) : run();
+}
+$("#btnSync").onclick=e=>carregar(true, e.target.closest("button"));
+
+tab(); renderLojas(); cCheck(); mCheck();
+function mostrarLogin(){ $("#login").hidden=false; $$("#figs,#tabs,[data-view],#plano,#selbar,#btnSync,#btnSair,#quem").forEach(e=>e.hidden=true); conn("off","Não conectado");
+  const er=new URLSearchParams(location.search).get("erro"); $("#loginErro").textContent = er==="dominio"?"Use uma conta Google @sof.eco.br.":er?"O login não foi concluído. Tente de novo.":""; }
+(async()=>{
+  if(!window.claude?.use){  // aberto fora do Claude: versão web (Vercel), com login Google
+    S.modo="web";
+    try{ const r=await fetch("/api/eu",{credentials:"same-origin"}); if(r.status===401){ mostrarLogin(); return; }
+      S.eu=await r.json(); }catch{ conn("off","Sem conexão"); return; }
+    $("#quem").hidden=false; $("#quem").innerHTML=`<i></i><span>${esc(S.eu.nome||S.eu.email)} · ${esc(S.eu.papel)}</span>`; $("#quem").dataset.state="on"; $("#btnSair").hidden=false;
+    if(S.eu.papel==="leitura") $("#pageBanner").innerHTML=`<div class="sof-banner sof-banner--warn"><b>Acesso só para consulta</b><span>Para gerar prévias e executar lotes, peça a um admin o papel de operador.</span></div>`;
+    try{ await carregar(false); await loadMP(); }catch(e){ $("#pageBanner").innerHTML+=`<div class="sof-banner sof-banner--crit"><b>Não foi possível carregar</b><span>${esc(msgErro(e))}</span></div>`; }
+    return;
+  }
+  try{ S.mcp = await window.claude?.use?.("mcp"); }catch{ S.mcp=null; }
+  if(!S.mcp){ conn("off","Sem conexão"); $("#pageBanner").innerHTML=`<div class="sof-banner sof-banner--crit"><b>Painel sem acesso ao sof_lote</b><span>Abra este painel no app Claude do PC onde o servidor sof_lote está instalado.</span></div>`; return; }
+  try{ await carregar(false); await loadMP();
+    if(!S.status?.inventario_em) $("#pageBanner").innerHTML+=`<div class="sof-banner sof-banner--warn"><b>Primeira vez</b><span>Clique em "Atualizar da Tuya" para ler as automações de todas as lojas.</span></div>`;
+  }catch(e){ conn("off","Sem conexão"); $("#pageBanner").innerHTML=`<div class="sof-banner sof-banner--crit"><b>Não foi possível falar com o sof_lote</b><span>${esc(msgErro(e))}</span></div>`; }
+})();
+}
+</script>
+</body>
+</html>

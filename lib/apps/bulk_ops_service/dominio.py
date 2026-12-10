@@ -1,0 +1,272 @@
+"""Regras de domínio puras (sem I/O): classificação, Meio Período e reescrita de cenas padrão."""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, timedelta
+
+DESLIG_RE = re.compile(r"T-OFF|\bOFF\b|VARREDURA|FECHAMENTO|DESLIG", re.I)
+VAZAMENTO_RE = re.compile(r"VAZAMENTO", re.I)
+SISTEMA_RE = re.compile(r"FERIADO|MEIO-PERIODO|DIN-|AGENDA|·vento", re.I)
+VENTO_RE = re.compile(r"·vento|\bvento\b", re.I)
+PERFIS = ("T-HIGH", "T-MEDIUM", "T-LOW", "T-FREEZER")
+PROPS_AC = {"T", "F", "M", "Power", "PowerOff"}
+FOLGA_DESATIVAR_MIN = 2  # desativa 2 min antes do corte: evita corrida com acionamento no mesmo minuto
+RELIGAR_PADRAO = "23:50"
+
+
+def minutos(hhmm: str) -> int:
+    h, m = str(hhmm).strip().split(":")
+    return int(h) * 60 + int(m)
+
+
+def hhmm(total: int) -> str:
+    total %= 24 * 60
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def idx_loops(d: date) -> int:
+    """Posição na máscara loops da Tuya (0 = domingo)."""
+    return (d.weekday() + 1) % 7
+
+
+# ------------------------------------------------------------------ classificação
+def horarios(aut: dict) -> list[dict]:
+    """Gatilhos de horário: [{time, loops, date}]."""
+    out = []
+    for c in aut.get("conditions") or []:
+        disp = c.get("display") or {}
+        if (c.get("entity_type") == 6 or c.get("entity_id") == "timer") and disp.get("time"):
+            out.append({"time": disp["time"], "loops": disp.get("loops") or "0000000", "date": disp.get("date")})
+    return out
+
+
+def janelas(aut: dict) -> list[dict]:
+    out = []
+    for p in aut.get("preconditions") or []:
+        if p.get("cond_type") == "timeCheck":
+            d = p.get("display") or {}
+            out.append({"start": d.get("start", "00:00"), "end": d.get("end", "23:59"),
+                        "loops": d.get("loops") or "1111111"})
+    return out
+
+
+def classificar(aut: dict, cenas_por_id: dict[str, dict]) -> str:
+    """acionamento | desligamento | vazamento | sistema."""
+    nome = aut.get("name") or aut.get("nome") or ""
+    acoes = aut.get("actions") or []
+    if SISTEMA_RE.search(nome) or (acoes and all(a.get("action_executor") in ("ruleEnable", "ruleDisable")
+                                                  for a in acoes)):
+        return "sistema"
+    if VAZAMENTO_RE.search(nome):
+        return "vazamento"
+    if DESLIG_RE.search(nome):
+        return "desligamento"
+    alvos = [cenas_por_id.get(a.get("entity_id")) for a in acoes if a.get("action_executor") == "ruleTrigger"]
+    if alvos and all(c and DESLIG_RE.search(c.get("name") or "") for c in alvos):
+        return "desligamento"
+    if acoes and all(_acao_desliga(a) for a in acoes):
+        return "desligamento"
+    return "acionamento"
+
+
+def _acao_desliga(a: dict) -> bool:
+    p = a.get("executor_property") or {}
+    if a.get("action_executor") in ("dpIssue", "irIssueVii"):
+        k = str(p.get("key") or p.get("keyId") or "")
+        return "PowerOff" in p or str(p.get("Power", "")) == "0" or k in ("power_off", "PowerOff")
+    return a.get("action_executor") == "delay"
+
+
+def gatilho(aut: dict) -> str:
+    if horarios(aut):
+        return "horario"
+    if any(c.get("entity_type") == 1 for c in aut.get("conditions") or []):
+        return "sensor"
+    return "outro"
+
+
+def resumo_automacao(aut: dict, cenas_por_id: dict[str, dict]) -> dict:
+    return {
+        "id": aut.get("automation_id") or aut.get("id"),
+        "nome": (aut.get("name") or "").strip(),
+        "ativa": bool(aut.get("enabled")),
+        "tipo": classificar(aut, cenas_por_id),
+        "gatilho": gatilho(aut),
+        "horarios": horarios(aut),
+        "janelas": janelas(aut),
+        "cenas": [cenas_por_id.get(a.get("entity_id"), {}).get("name") for a in aut.get("actions") or []
+                  if a.get("action_executor") == "ruleTrigger"],
+    }
+
+
+# ------------------------------------------------------------------ Meio Período
+def _vale_no_dia(h: dict, dia: date) -> bool:
+    if h.get("date"):
+        return str(h["date"]) == dia.strftime("%Y%m%d")
+    loops = h.get("loops") or "0000000"
+    return len(loops) == 7 and loops[idx_loops(dia)] == "1"
+
+
+def decidir_meio_periodo(a: dict, dia: date, corte: str) -> tuple[bool, str]:
+    """a = resumo_automacao(). Diz se o acionamento deve ser pausado a partir do corte e por quê."""
+    if a["tipo"] != "acionamento":
+        return False, {"desligamento": "desligamento/varredura: continua ativa",
+                       "vazamento": "vazamento: continua ativa",
+                       "sistema": "automação do sistema: não mexe"}[a["tipo"]]
+    if not a["ativa"]:
+        return False, "já está desativada: não mexe"
+    c = minutos(corte)
+    if a["horarios"]:
+        do_dia = [h for h in a["horarios"] if _vale_no_dia(h, dia)]
+        if not do_dia:
+            return False, "não roda neste dia da semana"
+        depois = sorted(h["time"] for h in do_dia if minutos(h["time"]) >= c)
+        if depois:
+            return True, f"horário(s) {', '.join(depois)} depois do corte"
+        return False, f"roda antes do corte ({', '.join(sorted(h['time'] for h in do_dia))})"
+    js = [j for j in a["janelas"] if len(j["loops"]) == 7 and j["loops"][idx_loops(dia)] == "1"]
+    if a["janelas"] and not js:
+        return False, "faixa de horário não vale neste dia"
+    if not js:
+        return True, "acionamento por sensor sem faixa de horário"
+    for j in js:
+        ini, fim = minutos(j["start"]), minutos(j["end"])
+        if fim < ini or fim >= c:  # cruza a meia-noite ou termina depois do corte
+            return True, f"faixa {j['start']}–{j['end']} passa do corte"
+    return False, "faixa de horário termina antes do corte"
+
+
+def horario_desativar(corte: str) -> str:
+    return hhmm(minutos(corte) - FOLGA_DESATIVAR_MIN)
+
+
+def validar_meio_periodo(dia: date, corte: str, religar: str, agora: datetime) -> None:
+    if minutos(religar) <= minutos(corte):
+        raise ValueError("O horário de religar precisa ser depois do corte.")
+    if minutos(corte) < FOLGA_DESATIVAR_MIN:
+        raise ValueError("Corte muito cedo.")
+    quando = datetime.combine(dia, datetime.min.time()) + timedelta(minutes=minutos(corte) - FOLGA_DESATIVAR_MIN)
+    if quando <= agora + timedelta(minutes=2):
+        raise ValueError(f"O corte precisa ser pelo menos {FOLGA_DESATIVAR_MIN + 2} minutos no futuro.")
+
+
+def regras(executor: str, ids: list[str]) -> list[dict]:
+    return [{"action_executor": executor, "entity_id": i, "executor_property": {}} for i in ids]
+
+
+def acao_cena(sid: str) -> dict:
+    return {"action_executor": "ruleTrigger", "entity_id": sid, "executor_property": {}}
+
+
+def delay(minutos_: int) -> dict:
+    return {"action_executor": "delay", "entity_id": "delay",
+            "executor_property": {"hours": "0", "minutes": str(minutos_), "seconds": "0"}}
+
+
+def acoes_corte(ids: list[str], cena_off: str | None) -> list[dict]:
+    """Desativa os acionamentos e, depois da folga, dispara a cena de desligar. Um só delay (regra 2522)."""
+    acoes = regras("ruleDisable", ids)
+    if cena_off:
+        if acoes:
+            acoes.append(delay(FOLGA_DESATIVAR_MIN))
+        acoes.append(acao_cena(cena_off))
+    return acoes
+
+
+def automacao_uso_unico(nome: str, dia: date, hora: str, fuso: str, cena_id: str) -> dict:
+    return {"name": nome, "match_type": 1,
+            "conditions": [{"entity_type": 6, "entity_id": "timer", "order_num": 1,
+                            "display": {"date": dia.strftime("%Y%m%d"), "loops": "0000000",
+                                        "time": hora, "timezone_id": fuso}}],
+            "actions": [acao_cena(cena_id)]}
+
+
+def cena_desligar(cenas: list[dict]) -> dict | None:
+    """T-OFF > OFF > FECHAMENTO, ignorando cenas do sistema e preferindo nomes sem '|'."""
+    ok = [c for c in cenas if not SISTEMA_RE.search(c.get("name") or "")]
+    for grupo in ([c for c in ok if "|" not in (c.get("name") or "")], [c for c in ok if "|" in (c.get("name") or "")]):
+        for rx in (r"T-OFF", r"OFF\.GERAL", r"\bOFF\b", r"FECHAMENTO"):
+            for c in grupo:
+                if re.search(rx, c.get("name") or "", re.I):
+                    return c
+    return None
+
+
+# ------------------------------------------------------------------ cenas padrão
+def perfil_da_cena(nome: str) -> str | None:
+    if SISTEMA_RE.search(nome or ""):
+        return None
+    for p in PERFIS:
+        if re.search(rf"(?:^|[.\s]){re.escape(p)}(?:$|[.\s|])", nome or "", re.I):
+            return p
+    return None
+
+
+def _props_ac(a: dict) -> dict | None:
+    """Ações de AC por propriedade (dpIssue ou irIssueVii convertido). None se não for."""
+    p = a.get("executor_property") or {}
+    if a.get("action_executor") in ("dpIssue", "irIssueVii") and "key" not in p and "keyId" not in p \
+            and p and set(p) <= PROPS_AC:
+        return p
+    return None
+
+
+def reescrever_cena(cena: dict, cenas_por_id: dict[str, dict], temperatura: int | None,
+                    vento: int | None) -> dict:
+    """Calcula a nova versão de uma cena padrão. Não toca em quem desliga (PowerOff) nem em outras ações.
+    Devolve {editavel, motivo?, principal, vento_cena?, mudancas, avisos}."""
+    acoes = cena.get("actions") or []
+    if any(a.get("action_executor") == "irIssueVii" and ("key" in (a.get("executor_property") or {})
+                                                        or "keyId" in (a.get("executor_property") or {}))
+           for a in acoes):
+        return {"editavel": False, "motivo": "Cena feita no app com teclas IR prontas (ex.: M0_T23_S3). "
+                                             "A API recusa gravar esse formato; edite no app."}
+    avisos: list[str] = []
+    mudancas = 0
+
+    def converter(lst: list[dict], prop: str, valor: str) -> tuple[list[dict], int]:
+        novas, n = [], 0
+        for a in lst:
+            p = _props_ac(a)
+            if p is not None:
+                p = dict(p)
+                if prop in p and "PowerOff" not in p and p[prop] != valor:
+                    p[prop] = valor
+                    n += 1
+                novas.append({"action_executor": "dpIssue", "entity_id": a["entity_id"], "executor_property": p})
+            else:
+                novas.append(a)
+        return novas, n
+
+    principal = list(acoes)
+    if temperatura is not None:
+        if not 16 <= int(temperatura) <= 30:
+            raise ValueError("Temperatura fora de 16–30.")
+        principal, n = converter(principal, "T", str(int(temperatura)))
+        mudancas += n
+        if not any((_props_ac(a) or {}).get("T") for a in acoes):
+            avisos.append("cena sem ação de temperatura")
+    vento_cena = None
+    if vento is not None:
+        if int(vento) not in (0, 1, 2, 3):
+            raise ValueError("Vento deve ser 0, 1, 2 ou 3.")
+        comp = next((cenas_por_id.get(a.get("entity_id")) for a in acoes if a.get("action_executor") == "ruleTrigger"
+                     and VENTO_RE.search((cenas_por_id.get(a.get("entity_id")) or {}).get("name") or "")), None)
+        alvo_prop = [a for a in principal if "F" in (_props_ac(a) or {})]
+        if alvo_prop:
+            principal, n = converter(principal, "F", str(int(vento)))
+            mudancas += n
+        if comp:
+            novas, n = converter(comp.get("actions") or [], "F", str(int(vento)))
+            mudancas += n
+            if n:
+                vento_cena = {"id": comp.get("scene_id") or comp.get("id"), "nome": comp.get("name"), "acoes": novas}
+        if not alvo_prop and not comp:
+            avisos.append("vento não alterado: a cena não tem ação de vento nem cena ·vento")
+    return {"editavel": True, "principal": principal, "vento_cena": vento_cena, "mudancas": mudancas,
+            "avisos": avisos}
+
+
+def contar_acs(cena: dict) -> int:
+    return len({a.get("entity_id") for a in cena.get("actions") or [] if _props_ac(a) is not None})
