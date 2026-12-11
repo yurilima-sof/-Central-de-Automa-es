@@ -97,10 +97,11 @@ button,input,select{font:inherit;color:inherit}
 .btn--primary .cost{color:var(--on-gold);opacity:.8}
 .why{font-size:var(--t-sm);color:var(--warn)}
 .muted{color:var(--muted)}.sm{font-size:var(--t-sm)}
-.seg{display:inline-flex;flex-wrap:wrap;background:var(--sunk);border:1px solid var(--line);border-radius:12px;padding:3px;gap:2px}
-.seg button{border:0;background:none;border-radius:9px;padding:7px 12px;cursor:pointer;min-height:36px;font-weight:600;color:var(--muted)}
-.seg button[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px rgba(14,42,99,.15)}
-[data-theme=dark] .seg button[aria-pressed=true]{background:var(--navy-2);color:#fff}
+.seg{display:inline-flex;flex-wrap:wrap;align-self:flex-start;width:fit-content;max-width:100%;background:none;border:0;padding:0;gap:6px}
+.seg button{border:1px solid var(--line-2);background:var(--surface);border-radius:999px;padding:7px 14px;cursor:pointer;min-height:38px;font-weight:600;color:var(--ink)}
+.seg button:hover{border-color:var(--ctl)}
+.seg button[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:#fff}
+[data-theme=dark] .seg button[aria-pressed=true]{background:var(--navy-2);border-color:var(--navy-2);color:#fff}
 .field{display:flex;flex-direction:column;gap:4px;font-size:var(--t-sm);color:var(--muted)}
 .field input,.field select{background:var(--surface);border:1px solid var(--ctl);border-radius:12px;padding:9px 12px;font-size:16px;min-height:44px;color:var(--ink)}
 .row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
@@ -152,7 +153,7 @@ button,input,select{font:inherit;color:inherit}
 .room__head h1{font-size:clamp(24px,3vw,30px)}
 .room__meta{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);font-size:var(--t-sm);margin-top:6px}
 .sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-.sum div{background:var(--sunk);border-radius:14px;padding:10px 14px}
+.sum div{background:none;border-left:3px solid var(--line-2);border-radius:0;padding:2px 0 2px 12px}
 .sum b{display:block;font:700 22px/1.1 var(--disp);font-variant-numeric:tabular-nums}
 .sum span{font-size:var(--t-sm);color:var(--muted)}
 .grp{display:flex;flex-direction:column;gap:8px}
@@ -193,7 +194,7 @@ button,input,select{font:inherit;color:inherit}
 @media(max-width:900px){
  .split{grid-template-columns:1fr}.homes{display:none}
  .picker{display:flex;gap:8px;align-items:center}.picker select{flex:1;background:var(--surface);border:1px solid var(--ctl);border-radius:12px;padding:10px 12px;font-size:16px;min-height:46px}
- .room{padding:16px;gap:14px}.sum{gap:6px}.sum div{padding:8px 10px}.sum b{font-size:18px}.sum span{display:block;line-height:1.25}.grp__h{align-items:flex-start}
+ .room{padding:16px;gap:14px}.sum{gap:6px}.sum div{padding:2px 0 2px 8px}.sum b{font-size:18px}.sum span{display:block;line-height:1.25}.grp__h{align-items:flex-start}
 }
 </style>
   <section data-view="automacoes" hidden>
