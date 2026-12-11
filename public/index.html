@@ -76,6 +76,7 @@ button,input,select{font:inherit;color:inherit}
  [data-theme=dark] .tabs button[aria-selected=true]{color:#fff}
  .tabs button[aria-selected=true] svg{color:var(--navy-2)}
 }
+@media (max-width:760px) and (prefers-color-scheme:dark){:root:not([data-theme=light]) .tabs button[aria-selected=true]{color:#fff}}
 .banner{border-radius:14px;padding:12px 16px;display:flex;flex-direction:column;gap:2px}
 .banner b{font-family:var(--disp);font-size:var(--t-body)}
 .banner--warn{background:var(--warn-bg);color:var(--warn)}.banner--crit{background:var(--crit-bg);color:var(--crit)}.banner--ok{background:var(--ok-bg);color:var(--ok)}
@@ -170,6 +171,7 @@ button,input,select{font:inherit;color:inherit}
 .cenasel select{background:var(--sky);color:var(--navy);border:1px solid transparent;border-radius:999px;padding:4px 26px 4px 10px;font-weight:600;font-size:var(--t-sm);min-height:32px;max-width:min(100%,260px);cursor:pointer}
 .cenasel select:hover{border-color:var(--ctl)}
 [data-theme=dark] .cenasel select{color:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .cenasel select{color:#fff}:root:not([data-theme=light]) .seg button[aria-pressed=true]{background:var(--navy-2);color:#fff}}
 .auto.is-troca .cenasel select{background:var(--warn-bg);color:var(--warn)}
 .auto.is-pend{border-color:var(--gold);background:var(--warn-bg)}
 .auto.is-pend .auto__d b{color:var(--warn)}
