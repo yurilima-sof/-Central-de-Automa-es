@@ -224,6 +224,109 @@ class Servico:
                                 len(itens) + 2 * n_lojas,
                                 {"acao": acao, "ja_no_estado": ja, "bloqueadas": list(bloqueadas.values())})
 
+    # ---- trocar a cena que a automação dispara
+    @staticmethod
+    def _sid(c: dict | None) -> str | None:
+        return (c.get("scene_id") or c.get("id")) if c else None
+
+    def _cena_ref(self, cenas: list[dict], ref: str | None) -> dict | None:
+        """ref = id da cena, perfil (T-LOW) ou nome exato da cena."""
+        if not ref:
+            return None
+        for c in cenas:
+            if self._sid(c) == ref:
+                return c
+        r = str(ref).strip().upper()
+        cand = [c for c in cenas if (D.perfil_da_cena(c.get("name") or "") or "") == r
+                and not D.VENTO_RE.search(c.get("name") or "")]
+        return cand[0] if cand else next((c for c in cenas if (c.get("name") or "").strip().upper() == r), None)
+
+    def _pausadas_em_curso(self) -> dict[str, set]:
+        """Automações desativadas agora por um meio período/feriado que já começou."""
+        out: dict[str, set] = defaultdict(set)
+        agora = self.agora()
+        for mp in self.db.ler("meio_periodo", []):
+            if mp["status"] not in ("programado", "em_andamento"):
+                continue
+            ini = datetime.combine(date.fromisoformat(mp["data"]), datetime.min.time()) + \
+                timedelta(minutes=D.minutos(mp["desativa_as"]) - 2)
+            if mp["status"] == "em_andamento" or agora >= ini:
+                for hid, info in mp["lojas"].items():
+                    out[hid] |= set(info.get("pausadas") or [])
+        return out
+
+    async def planejar_trocar_cena(self, selecao: list[dict] | None = None, filtros: dict | None = None) -> dict:
+        """Prévia da troca da cena disparada por automações. Em massa: filtros {de, para, ufs, home_ids, tipos,
+        nome_contem} (de/para = perfil como T-MEDIUM, nome ou id). Pontual: selecao [{home_id, automation_id, de?, para}]."""
+        f = filtros or {}
+        rx = re.compile(f["nome_contem"], re.I) if f.get("nome_contem") else None
+        escolha: dict[str, dict] = defaultdict(dict)
+        for x in selecao or []:
+            escolha[str(x["home_id"])][x["automation_id"]] = {"de": x.get("de") or f.get("de"), "para": x.get("para") or f.get("para")}
+        if selecao:
+            lojas = [self.loja(h) for h in escolha]
+        else:
+            if not f.get("de") or not f.get("para"):
+                raise ValueError("Informe a cena de origem e a de destino.")
+            lojas = [l for l in self.lojas()
+                     if (not f.get("home_ids") or str(l["home_id"]) in set(map(str, f["home_ids"])))
+                     and (not f.get("ufs") or (l.get("uf") or "") in set(f["ufs"]))]
+        pausadas = self._pausadas_em_curso()
+        itens, bloqueadas, ignoradas = [], [], []
+        for l in lojas:
+            hid = str(l["home_id"])
+            motivo = self._bloqueio(l)
+            if not motivo:
+                try:
+                    auts, cenas = await self._medir(asyncio.gather(self.gw.automacoes(hid), self.gw.cenas(hid)))
+                except Exception as ex:  # noqa: BLE001
+                    motivo = f"erro ao ler a Tuya: {_erro(ex)}"
+            if motivo:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
+                continue
+            por_id = {self._sid(c): c for c in cenas}
+            for a in auts:
+                aid, nome = a.get("automation_id") or a.get("id"), (a.get("name") or "").strip()
+                gatilhos = [x.get("entity_id") for x in a.get("actions") or [] if x.get("action_executor") == "ruleTrigger"]
+                if selecao:
+                    if aid not in escolha[hid]:
+                        continue
+                    esc = escolha[hid][aid]
+                else:
+                    if f.get("tipos") and D.classificar(a, por_id) not in f["tipos"]:
+                        continue
+                    if rx and not rx.search(nome):
+                        continue
+                    esc = {"de": f["de"], "para": f["para"]}
+                c_de = self._cena_ref(cenas, esc["de"]) if esc["de"] else (por_id.get(gatilhos[0]) if len(gatilhos) == 1 else None)
+                c_para = self._cena_ref(cenas, esc["para"])
+                de, para = self._sid(c_de), self._sid(c_para)
+                if not selecao and de not in gatilhos:
+                    continue  # em massa: só as que disparam a cena de origem
+                if aid in pausadas[hid]:
+                    motivo = "está pausada por um meio período ou feriado em andamento"
+                elif not esc["de"] and len(gatilhos) > 1:
+                    motivo = "dispara mais de uma cena: escolha qual trocar"
+                else:
+                    motivo = D.motivo_nao_trocar(a, de, para, por_id)
+                if motivo:
+                    ignoradas.append({"home_id": hid, "loja": l["nome"], "nome": nome, "motivo": motivo})
+                    continue
+                regra = D.regra_de(a)
+                itens.append({"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "id": aid, "nome": nome,
+                              "tipo": D.classificar(a, por_id), "ativa": bool(a.get("enabled")),
+                              "horarios": [h["time"] for h in D.horarios(a)],
+                              "de": de, "de_nome": c_de.get("name"), "para": para, "para_nome": c_para.get("name"),
+                              "esperado": D.assinatura(regra), "nova": D.trocar_cena_na_regra(regra, de, para), "antes": regra})
+        if not itens:
+            raise ValueError("Nada a trocar. " + "; ".join(
+                f"{x['loja']}{', ' + x['nome'] if x.get('nome') else ''}: {x['motivo']}" for x in (ignoradas + bloqueadas)[:8]))
+        n_lojas = len({i["home_id"] for i in itens})
+        pares = {(D.perfil_da_cena(i["de_nome"] or "") or i["de_nome"], D.perfil_da_cena(i["para_nome"] or "") or i["para_nome"]) for i in itens}
+        rot = f"{next(iter(pares))[0]} por {next(iter(pares))[1]}" if len(pares) == 1 else "a cena"
+        return self._novo_plano("trocar_cena", f"trocar {rot} em {len(itens)} automação(ões) de {n_lojas} loja(s)", itens,
+                                len(itens) + 2 * n_lojas, {"bloqueadas": bloqueadas, "ignoradas": ignoradas})
+
     # ---- cenas padrão
     async def planejar_cenas(self, perfil: str, temperatura: int | None, vento: int | None,
                              home_ids: list[str]) -> dict:
@@ -283,6 +386,11 @@ class Servico:
         elif lote["tipo"] == "cenas":
             itens = [f for f in lote["foto"] if f.get("alterado")]
             tipo = "desfazer_cenas"
+        elif lote["tipo"] == "trocar_cena":
+            itens = [{**f, "esperado": f["assinatura_depois"], "nova": f["antes"],
+                      "de": f["para"], "de_nome": f["para_nome"], "para": f["de"], "para_nome": f["de_nome"]}
+                     for f in lote["foto"] if f.get("alterado")]
+            tipo = "desfazer_trocar_cena"
         else:
             raise ValueError("Meio Período se desfaz pelo cancelar.")
         if not itens:
@@ -616,7 +724,8 @@ class Servico:
         exec_ = {"automacoes": self._exec_automacoes, "desfazer_automacoes": self._exec_automacoes,
                  "cenas": self._exec_cenas, "desfazer_cenas": self._exec_desfazer_cenas,
                  "meio_periodo": self._exec_meio_periodo, "editar_meio_periodo": self._exec_editar_mp,
-                 "cancelar_meio_periodo": self._exec_cancelar_mp}[p["tipo"]]
+                 "cancelar_meio_periodo": self._exec_cancelar_mp,
+                 "trocar_cena": self._exec_trocar_cena, "desfazer_trocar_cena": self._exec_trocar_cena}[p["tipo"]]
         antes = self.gw.chamadas
         try:
             res = await exec_(p)
@@ -699,6 +808,72 @@ class Servico:
         lote_id = self._salvar_lote(p, foto)
         return {"ok": not falhas, "lote_id": lote_id, "feitos": feitos, "pulados": pulados, "falhas": falhas,
                 "abortado": abortado}
+
+    async def _exec_trocar_cena(self, p: dict) -> dict:
+        """Por loja: relê, regrava só o que não mudou desde a prévia e confere se cada automação
+        continuou ligada/desligada como estava (corrige se a Tuya tiver mudado)."""
+        foto, falhas, pulados, feitos = [], [], [], 0
+        abortado = False
+        for hid, itens in _agrupar(p["itens"]).items():
+            if abortado:
+                break
+            l = self.loja(hid)
+            if not self._liberada(l):
+                falhas += [{"home_id": hid, "loja": l["nome"], "nome": i["nome"], "erro": "loja sem liberação"} for i in itens]
+                continue
+            async with self.db.trava(f"loja:{hid}"):
+                try:
+                    atuais = {(a.get("automation_id") or a.get("id")): a for a in await self.gw.automacoes(hid)}
+                except Exception as ex:  # noqa: BLE001
+                    falhas += [{"home_id": hid, "loja": l["nome"], "nome": i["nome"], "erro": _erro(ex)} for i in itens]
+                    continue
+                mudadas = []
+                for it in itens:
+                    a = atuais.get(it["id"])
+                    if a is None:
+                        pulados.append({"loja": l["nome"], "nome": it["nome"], "motivo": "a automação não existe mais"})
+                        continue
+                    if D.assinatura(D.regra_de(a)) != it["esperado"]:
+                        pulados.append({"loja": l["nome"], "nome": it["nome"], "motivo": "mudou desde a prévia: gere de novo"})
+                        continue
+                    try:
+                        await self.gw.gravar_automacao(hid, it["id"], D.corpo_automacao(it["nova"]))
+                    except Exception as ex:  # noqa: BLE001
+                        falhas.append({"home_id": hid, "loja": l["nome"], "nome": it["nome"], "erro": _erro(ex)})
+                        if self._deve_abortar(len(falhas), feitos):
+                            abortado = True
+                            break
+                        continue
+                    feitos += 1
+                    ativa = bool(a.get("enabled"))
+                    mudadas.append((it, ativa))
+                    foto.append({"home_id": hid, "loja": l["nome"], "id": it["id"], "nome": it["nome"], "alterado": True,
+                                 "de": it["de"], "de_nome": it["de_nome"], "para": it["para"], "para_nome": it["para_nome"],
+                                 "ativa": ativa, "antes": D.regra_de(a), "assinatura_depois": D.assinatura(it["nova"])})
+                if mudadas:
+                    try:
+                        depois = {(a.get("automation_id") or a.get("id")): a for a in await self.gw.automacoes(hid)}
+                        for it, ativa in mudadas:
+                            d = depois.get(it["id"])
+                            if d is not None and bool(d.get("enabled")) != ativa:
+                                await self.gw.ativar(hid, it["id"], ativa)
+                    except Exception as ex:  # noqa: BLE001
+                        falhas.append({"home_id": hid, "loja": l["nome"], "nome": "conferência",
+                                       "erro": f"não deu para conferir se continuaram ligadas/desligadas: {_erro(ex)}"})
+                    self._atualizar_cache_cenas(hid, {it["id"]: (it["de_nome"], it["para_nome"]) for it, _ in mudadas})
+        lote_id = self._salvar_lote(p, foto)
+        falhas += [{"loja": x["loja"], "nome": x["nome"], "erro": f"não trocada: {x['motivo']}"} for x in pulados]
+        return {"ok": not falhas, "lote_id": lote_id, "feitos": feitos, "pulados": len(pulados),
+                "falhas": falhas, "abortado": abortado}
+
+    def _atualizar_cache_cenas(self, hid: str, trocas: dict[str, tuple]) -> None:
+        def fn(inv):
+            for a in (inv.get(hid) or {}).get("automacoes") or []:
+                if a["id"] in trocas:
+                    de, para = trocas[a["id"]]
+                    a["cenas"] = [para if c == de else c for c in a.get("cenas") or []]
+            return inv
+        self.db.atualizar("inventario", {}, fn)
 
     def _atualizar_cache_auts(self, hid: str, novos: dict[str, bool]) -> None:
         if not novos:
@@ -995,5 +1170,5 @@ class Servico:
         ls = sorted(self.db.ler("lotes", {}).values(), key=lambda x: x["quando"], reverse=True)[:limite]
         return [{k: l.get(k) for k in ("id", "tipo", "resumo", "quando", "desfeito", "usuario", "usuario_nome")} |
                 {"alterados": sum(1 for f in l["foto"] if f.get("alterado")),
-                 "pode_desfazer": l["tipo"] in ("automacoes", "cenas") and not l.get("desfeito")
+                 "pode_desfazer": l["tipo"] in ("automacoes", "cenas", "trocar_cena") and not l.get("desfeito")
                  and any(f.get("alterado") for f in l["foto"])} for l in ls]

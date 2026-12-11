@@ -166,6 +166,11 @@ button,input,select{font:inherit;color:inherit}
 .auto__n{font-weight:600;line-height:1.3;overflow-wrap:anywhere}
 .auto__d{font-size:var(--t-sm);color:var(--muted);line-height:1.35;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .auto{min-height:72px}
+.cenasel{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:var(--t-sm);color:var(--muted);max-width:100%}
+.cenasel select{background:var(--sky);color:var(--navy);border:1px solid transparent;border-radius:999px;padding:4px 26px 4px 10px;font-weight:600;font-size:var(--t-sm);min-height:32px;max-width:min(100%,260px);cursor:pointer}
+.cenasel select:hover{border-color:var(--ctl)}
+[data-theme=dark] .cenasel select{color:#fff}
+.auto.is-troca .cenasel select{background:var(--warn-bg);color:var(--warn)}
 .auto.is-pend{border-color:var(--gold);background:var(--warn-bg)}
 .auto.is-pend .auto__d b{color:var(--warn)}
 .auto.is-dim{opacity:.6}
@@ -203,8 +208,10 @@ button,input,select{font:inherit;color:inherit}
           <div class="row" style="justify-content:space-between;align-items:center"><h2 style="font-size:var(--t-h)">Mudar em várias lojas</h2><button class="btn btn--sm" id="fecharBulk" type="button">Fechar</button></div>
           <p class="sm muted" style="margin:0">Vale para as <b id="nVis">0</b> lojas da lista (use a busca e a UF para filtrar). Nada muda antes da prévia.</p>
           <div class="row">
-            <div><div class="sm muted" style="margin-bottom:4px">Ação</div><div class="seg" id="segAcao"><button type="button" data-v="desligar" aria-pressed="true">Desligar</button><button type="button" data-v="ligar">Ligar</button></div></div>
+            <div><div class="sm muted" style="margin-bottom:4px">Ação</div><div class="seg" id="segAcao"><button type="button" data-v="desligar" aria-pressed="true">Desligar</button><button type="button" data-v="ligar">Ligar</button><button type="button" data-v="trocar">Trocar cena</button></div></div>
             <div><div class="sm muted" style="margin-bottom:4px">O quê</div><div class="seg" id="segTipo"><button type="button" data-v="acionamento" aria-pressed="true">Acionamentos</button><button type="button" data-v="desligamento">Desligamentos</button><button type="button" data-v="vazamento">Vazamento</button></div></div>
+            <label class="field" style="flex:0 1 150px" data-troca hidden>Cena atual<select id="bDe"><option>T-HIGH</option><option selected>T-MEDIUM</option><option>T-LOW</option><option>T-FREEZER</option></select></label>
+            <label class="field" style="flex:0 1 150px" data-troca hidden>Passa a disparar<select id="bPara"><option>T-HIGH</option><option>T-MEDIUM</option><option selected>T-LOW</option><option>T-FREEZER</option></select></label>
             <label class="field" style="flex:1 1 180px">Nome contém (opcional)<input id="qNome" placeholder="Ex.: Tarde 2"></label>
             <button class="btn btn--primary" id="btnFiltro" type="button">Ver prévia</button>
           </div>
@@ -335,7 +342,7 @@ ul.plain{margin:0;padding-left:18px}
 @media(max-width:760px){.toast{bottom:84px;left:16px;right:16px}}
 @media(max-width:600px){.tb{font-size:var(--t-sm)}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:2px 0;padding-inline-start:7.5em}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--muted)}.stack td:empty{display:none}.stack td.num{text-align:start}}
 </style>
-<div class="pend" id="pend" hidden><span id="pendTxt"></span><button class="btn btn--primary" id="pendOff" type="button">Revisar desligar</button><button class="btn" id="pendOn" type="button">Revisar ligar</button><button class="btn" id="pendClr" type="button">Descartar</button></div>
+<div class="pend" id="pend" hidden><span id="pendTxt"></span><button class="btn btn--primary" id="pendOff" type="button">Revisar desligar</button><button class="btn" id="pendOn" type="button">Revisar ligar</button><button class="btn" id="pendTroca" type="button" hidden>Revisar troca de cena</button><button class="btn" id="pendClr" type="button">Descartar</button></div>
 <div class="sheet" id="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheetT"><div class="sheet__box" id="plano"></div></div>
 <div class="toast" id="toast" role="status" hidden></div>
 
@@ -351,7 +358,7 @@ const dt=s=>s?dm(s.slice(0,10))+" às "+s.slice(11,16):"nunca";
 const PERFIS=[["T-HIGH","Conforto leve",24,"hi"],["T-MEDIUM","Expediente",23,"me"],["T-LOW","Pico de calor",21,"lo"],["T-FREEZER","Resfriar rápido",18,"fr"]];
 const VENTOS=[["","Não mudar"],["0","Auto"],["1","Baixo"],["2","Médio"],["3","Forte"]];
 const DIAS=["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"];
-const S={mcp:null,modo:"mcp",lojas:[],uf:null,atual:null,det:{},pend:new Map(),acao:"desligar",tipo:"acionamento",
+const S={troca:new Map(),mcp:null,modo:"mcp",lojas:[],uf:null,atual:null,det:{},pend:new Map(),acao:"desligar",tipo:"acionamento",
   perfil:"T-HIGH",temp:24,vento:"",cSel:new Set(),escopo:"loja",mAlvo:new Set(),plano:null,status:null,eu:null,edit:null,mps:[]};
 const mem={get(k,d){try{return JSON.parse(localStorage.getItem("sofauto:"+k))??d}catch{return d}},set(k,v){try{localStorage.setItem("sofauto:"+k,JSON.stringify(v))}catch{}}};
 
@@ -408,8 +415,11 @@ $("#pickLoja").addEventListener("change",e=>abrirLoja(e.target.value));
 [$("#abrirBulk"),$("#abrirBulk2")].forEach(b=>b.onclick=()=>{$("#bulk").hidden=false;$("#bulk").scrollIntoView({behavior:"smooth",block:"nearest"});});
 $("#fecharBulk").onclick=()=>$("#bulk").hidden=true;
 function segBind(sel,fn){$(sel).addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;$$(sel+" button").forEach(x=>x.setAttribute("aria-pressed",x===b));fn(b.dataset.v);});}
-segBind("#segAcao",v=>S.acao=v);segBind("#segTipo",v=>S.tipo=v);
-$("#btnFiltro").onclick=e=>busy(e.target.closest("button"),async()=>mostrarPlano(await call("planejar_automacoes",{acao:S.acao,filtros:{home_ids:visiveis().map(l=>l.home_id),tipos:[S.tipo],nome_contem:$("#qNome").value.trim()||null}})));
+function acaoUI(){$$("[data-troca]").forEach(x=>x.hidden=S.acao!=="trocar");}
+segBind("#segAcao",v=>{S.acao=v;acaoUI();});segBind("#segTipo",v=>S.tipo=v);
+$("#btnFiltro").onclick=e=>{const filtros={home_ids:visiveis().map(l=>l.home_id),tipos:[S.tipo],nome_contem:$("#qNome").value.trim()||null};
+  if(S.acao==="trocar"){if($("#bDe").value===$("#bPara").value)return toast("Escolha cenas diferentes para trocar.",true);Object.assign(filtros,{de:$("#bDe").value,para:$("#bPara").value});}
+  busy(e.target.closest("button"),async()=>mostrarPlano(await call("planejar_automacoes",{acao:S.acao==="trocar"?"trocar_cena":S.acao,filtros})));};
 
 async function abrirLoja(hid){
   S.atual=hid;mem.set("loja",hid);renderHomes();
@@ -422,12 +432,24 @@ async function abrirLoja(hid){
 const IC={horario:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
   sensor:'<svg viewBox="0 0 24 24"><path d="M10 14.5V5a2 2 0 1 1 4 0v9.5a4 4 0 1 1-4 0z"/></svg>',
   outro:'<svg viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>'};
+function descrSemCena(a){return descr({...a,cenas:[]});}
 function descr(a){
   const hs=a.horarios||[];let t="";
   if(hs.length){const por={};hs.forEach(h=>(por[h.loops]??=[]).push(h.time));t=Object.entries(por).map(([lp,ts])=>[ts.sort().join(", "),dias(lp)].filter(Boolean).join(", ")).join("; ");}
   else t=a.gatilho==="sensor"?"Pelo sensor de temperatura":"Outro gatilho";
   const c=(a.cenas||[]).filter(Boolean);return t+(c.length?`. Dispara ${c.join(", ")}`:"");
 }
+const CENA_SIS=/FERIADO|MEIO-PERIODO|DIN-|AGENDA|·vento/i,CENA_OFF=/T-OFF|\bOFF\b|VARREDURA|FECHAMENTO|DESLIG/i;
+function cenasTroca(a,d){  // cenas que a automação pode passar a disparar sem mudar de tipo
+  if(!["acionamento","desligamento"].includes(a.tipo))return[];
+  return (d.cenas||[]).filter(c=>!CENA_SIS.test(c.nome)&&(a.tipo==="desligamento"?CENA_OFF.test(c.nome):!CENA_OFF.test(c.nome)))
+    .sort((x,y)=>(!!y.perfil-!!x.perfil)||x.nome.localeCompare(y.nome));}
+function seletorCena(a,d,l,k){const cs=(a.cenas||[]).filter(Boolean);if(!cs.length)return"";
+  const t=S.troca.get(k),ops=cenasTroca(a,d).filter(c=>c.nome!==cs[0]);
+  if(cs.length>1||!l.liberada||S.eu?.papel==="leitura"||!ops.length)return"";
+  const atual=cs[0],sel=t?t.para_id:"";
+  return `<label class="cenasel">Dispara<select data-troca="${esc(k)}" aria-label="Cena que ${esc(a.nome)} dispara">
+    <option value="" ${sel?"":"selected"}>${esc(atual)}</option>${ops.map(c=>`<option value="${esc(c.id)}" ${sel===c.id?"selected":""}>${esc(c.nome)}</option>`).join("")}</select></label>`;}
 function renderRoom(){
   const hid=S.atual,l=S.lojas.find(x=>x.home_id===hid),d=S.det[hid];if(!l||!d)return;
   const auts=(d.automacoes||[]).filter(a=>a.tipo!=="sistema"),c=l.contagem||{};
@@ -444,16 +466,18 @@ function renderRoom(){
     ${grupos.map(([t,nome,sub])=>{const g=auts.filter(a=>a.tipo===t);if(!g.length)return"";const on=g.filter(efet).length;
       return `<div class="grp"><div class="grp__h"><div><h2>${nome}</h2><div class="sm muted">${on} de ${g.length} ligadas. ${sub}</div></div>
         ${l.liberada?`<label class="sw" title="${on===g.length?"Desligar todas":"Ligar todas"}"><input type="checkbox" data-grp="${t}" ${on===g.length?"checked":""} aria-label="${on===g.length?"Desligar":"Ligar"} todas de ${nome}"><span></span></label>`:""}</div>
-        <div class="autos">${g.map(a=>{const k=hid+"|"+a.id,p=S.pend.get(k),v=efet(a);
-          return `<div class="auto ${v?"":"auto--off"} ${p?"is-pend":""}"><span class="auto__ic">${IC[a.gatilho]||IC.outro}</span>
-            <div><div class="auto__n">${esc(a.nome)}</div><div class="auto__d">${p?`<b>Vai ${p.alvo?"ligar":"desligar"} depois da prévia.</b> `:""}${esc(descr(a))}</div></div>
+        <div class="autos">${g.map(a=>{const k=hid+"|"+a.id,p=S.pend.get(k),v=efet(a),tr=S.troca.get(k),sc=seletorCena(a,d,l,k);
+          return `<div class="auto ${v?"":"auto--off"} ${p||tr?"is-pend":""} ${tr?"is-troca":""}"><span class="auto__ic">${IC[a.gatilho]||IC.outro}</span>
+            <div><div class="auto__n">${esc(a.nome)}</div><div class="auto__d">${p?`<b>Vai ${p.alvo?"ligar":"desligar"} depois da prévia.</b> `:""}${tr?`<b>Vai disparar ${esc(tr.para_nome)} depois da prévia.</b> `:""}${esc(sc?descrSemCena(a):descr(a))}</div>${sc}</div>
             <label class="sw"><input type="checkbox" data-k="${esc(k)}" ${v?"checked":""} ${l.liberada?"":"disabled"} aria-label="${esc(a.nome)}"><span></span></label></div>`;}).join("")}</div></div>`;}).join("")}`;
   $("#lerLoja").onclick=e=>busy(e.target.closest("button"),async()=>{S.det[hid]=await call("loja_detalhe",{home_id:hid,atualizar:true});const inv=await call("inventario",{});S.lojas=norm(inv.lojas);renderHomes();renderRoom();toast("Loja lida da Tuya");});
 }
 $("#room").addEventListener("change",e=>{
   const hid=S.atual,d=S.det[hid];if(!d)return;
   const marcar=(a,alvo)=>{const k=hid+"|"+a.id;if(alvo===a.ativa)S.pend.delete(k);else S.pend.set(k,{hid,id:a.id,nome:a.nome,alvo});};
-  if(e.target.dataset.k){const a=d.automacoes.find(x=>hid+"|"+x.id===e.target.dataset.k);marcar(a,e.target.checked);}
+  if(e.target.dataset.troca!==undefined){const k=e.target.dataset.troca,a=d.automacoes.find(x=>hid+"|"+x.id===k),v=e.target.value;
+    if(!v)S.troca.delete(k);else{const c=(d.cenas||[]).find(x=>x.id===v);S.troca.set(k,{hid,id:a.id,nome:a.nome,de_nome:a.cenas[0],para_id:v,para_nome:c?c.nome:v});}}
+  else if(e.target.dataset.k){const a=d.automacoes.find(x=>hid+"|"+x.id===e.target.dataset.k);marcar(a,e.target.checked);}
   else if(e.target.dataset.grp){d.automacoes.filter(a=>a.tipo===e.target.dataset.grp).forEach(a=>marcar(a,e.target.checked));}
   else return;
   renderRoom();pendBar();
@@ -461,19 +485,22 @@ $("#room").addEventListener("change",e=>{
 function podarPend(hid){  // mudança guardada que já não faz sentido (automação sumiu ou já está no estado pedido) sai da lista
   const auts=S.det[hid]?.automacoes;if(!auts)return;
   for(const [k,p] of [...S.pend.entries()]){if(p.hid!==hid)continue;const a=auts.find(x=>x.id===p.id);if(!a||a.ativa===p.alvo)S.pend.delete(k);}
+  for(const [k,t] of [...S.troca.entries()]){if(t.hid!==hid)continue;const a=auts.find(x=>x.id===t.id);if(!a||(a.cenas||[])[0]!==t.de_nome)S.troca.delete(k);}
   pendBar();salvar();
 }
 function pendBar(){
-  const ps=[...S.pend.values()],off=ps.filter(p=>!p.alvo).length,on=ps.length-off,lj=new Set(ps.map(p=>p.hid)).size;
-  $("#pend").hidden=!ps.length||!["","#automacoes"].includes(location.hash)||!S.pronto;
-  $("#pendTxt").textContent=`${ps.length} mudança(s) em ${lj} loja(s)`;
+  const ps=[...S.pend.values()],ts=[...S.troca.values()],off=ps.filter(p=>!p.alvo).length,on=ps.length-off,lj=new Set([...ps,...ts].map(p=>p.hid)).size,n=ps.length+ts.length;
+  $("#pend").hidden=!n||!["","#automacoes"].includes(location.hash)||!S.pronto;
+  $("#pendTxt").textContent=`${n} mudança(s) em ${lj} loja(s)`;
   salvar();
   $("#pendOff").hidden=!off;$("#pendOff").textContent=`Revisar desligar ${off}`;$("#pendOn").hidden=!on;$("#pendOn").textContent=`Revisar ligar ${on}`;
+  $("#pendTroca").hidden=!ts.length;$("#pendTroca").textContent=`Revisar troca de cena ${ts.length}`;
 }
 const selPend=alvo=>[...S.pend.values()].filter(p=>p.alvo===alvo).map(p=>({home_id:p.hid,automation_id:p.id}));
 $("#pendOff").onclick=e=>busy(e.target,async()=>mostrarPlano(await call("planejar_automacoes",{acao:"desligar",selecao:selPend(false)})));
 $("#pendOn").onclick=e=>busy(e.target,async()=>mostrarPlano(await call("planejar_automacoes",{acao:"ligar",selecao:selPend(true)})));
-$("#pendClr").onclick=()=>{S.pend.clear();pendBar();renderRoom();};
+$("#pendTroca").onclick=e=>busy(e.target,async()=>mostrarPlano(await call("planejar_automacoes",{acao:"trocar_cena",selecao:[...S.troca.values()].map(t=>({home_id:t.hid,automation_id:t.id,de:t.de_nome,para:t.para_id}))})));
+$("#pendClr").onclick=()=>{S.pend.clear();S.troca.clear();pendBar();renderRoom();};
 
 /* ---------- cenas */
 function renderScenes(){$("#scenes").innerHTML=PERFIS.map(([p,txt,t,cl])=>`<button type="button" class="scene scene--${cl}" data-p="${p}" data-t="${t}" aria-pressed="${p===S.perfil}"><span>${txt}</span><div><b>${p}</b></div><em>${t}°</em></button>`).join("");}
@@ -581,12 +608,16 @@ function corpo(p){
       <details class="sm"><summary class="muted">Continuam como estão (${it.continuam.length})</summary><ul class="plain">${it.continuam.map(a=>`<li>${esc(a.nome)} <span class="muted">(${esc(a.motivo)})</span></li>`).join("")}</ul></details></div>`).join("");
   if(p.tipo==="cenas")return bloq+tabela(["Loja","Cena","Máquinas","Mudanças","Observação"],p.itens.map(i=>[i.loja,i.nome,i.acs,i.mudancas,(i.avisos||[]).join("; ")]),[2,3])+
     ((p.ignoradas||[]).length?`<details class="sm"><summary class="muted">Ignoradas (${p.ignoradas.length})</summary><ul class="plain">${p.ignoradas.map(i=>`<li>${esc(i.loja)}${i.nome?", "+esc(i.nome):""}: ${esc(i.motivo)}</li>`).join("")}</ul></details>`:"");
+  if(/trocar_cena/.test(p.tipo))return bloq+`<p class="sm muted" style="margin:0">Só a cena muda. Horários, dias e se está ligada ou desligada continuam iguais.</p>`+
+    tabela(["Loja","Automação","Horários","Dispara hoje","Passa a disparar"],p.itens.map(i=>[i.loja,i.nome,(i.horarios||[]).join(", "),i.de_nome||"",i.para_nome||""]),[])+
+    ((p.ignoradas||[]).length?`<details class="sm"><summary class="muted">Ficam de fora (${p.ignoradas.length})</summary><ul class="plain">${p.ignoradas.map(i=>`<li>${esc(i.loja)}${i.nome?", "+esc(i.nome):""}: ${esc(i.motivo)}</li>`).join("")}</ul></details>`:"")+
+    (p.total_itens>p.itens.length?`<p class="sm muted" style="margin:0">Mostrando ${p.itens.length} de ${p.total_itens}. Todas entram.</p>`:"");
   if(p.tipo==="cancelar_meio_periodo")return tabela(["Loja","Automações pausadas"],p.itens.map(i=>[i.loja,(i.pausadas||[]).length]),[1]);
   return bloq+(p.ja_no_estado?`<p class="sm muted" style="margin:0">${p.ja_no_estado} já estavam assim e ficam de fora.</p>`:"")+tabela(["Loja","Automação","Tipo","Fica"],p.itens.map(i=>[i.loja,i.nome,i.tipo||"",i.para?"Ligada":"Desligada"]),[])+
     (p.total_itens>p.itens.length?`<p class="sm muted" style="margin:0">Mostrando ${p.itens.length} de ${p.total_itens}. Todas entram.</p>`:"");
 }
 function rotulo(p){const n=p.total_itens??p.itens.length;return{automacoes:`${p.acao==="ligar"?"Ligar":"Desligar"} ${n} automação(ões)`,desfazer_automacoes:`Desfazer: voltar ${n}`,cenas:`Gravar ${n} cena(s) ${p.perfil}`,
-  desfazer_cenas:`Desfazer: voltar ${n} cena(s)`,meio_periodo:p.modo==="feriado"?`Programar feriado em ${n} loja(s)`:`Programar em ${n} loja(s)`,editar_meio_periodo:`Salvar edição em ${n} loja(s)`,cancelar_meio_periodo:`Cancelar em ${n} loja(s)`}[p.tipo]||"Confirmar";}
+  desfazer_cenas:`Desfazer: voltar ${n} cena(s)`,meio_periodo:p.modo==="feriado"?`Programar feriado em ${n} loja(s)`:`Programar em ${n} loja(s)`,editar_meio_periodo:`Salvar edição em ${n} loja(s)`,cancelar_meio_periodo:`Cancelar em ${n} loja(s)`,trocar_cena:`Trocar a cena de ${n} automação(ões)`,desfazer_trocar_cena:`Desfazer: voltar ${n} troca(s)`}[p.tipo]||"Confirmar";}
 function fecharSheet(){$("#sheet").hidden=true;S.plano=null;}
 function mostrarPlano(p){S.plano=p;
   $("#plano").innerHTML=`<div class="sheet__head"><div><h2 id="sheetT">${esc(p.resumo)}</h2><div class="sm muted">Prévia: nada mudou ainda. Vale até ${esc(p.expira_em.slice(11,16))}, cerca de ${fmt(p.chamadas_estimadas)} chamadas.</div></div><button class="x" id="pX" type="button" aria-label="Fechar">×</button></div>
@@ -601,10 +632,11 @@ addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("#sheet").hidden)fecharSh
 function resultado(r,p){
   const f=r.falhas||[];
   $("#pRes").innerHTML=`<div class="banner ${r.ok?"banner--ok":"banner--crit"}"><b>${r.ok?"Feito":"Feito com falhas"}${r.abortado?". O lote parou por excesso de erros":""}</b>
-    <span>${r.feitos} feito(s)${r.pulados?`, ${r.pulados} já estavam assim`:""}, ${r.chamadas} chamadas.${r.lote_id&&/^(automacoes|cenas)$/.test(r.tipo)?" Dá para desfazer no Histórico.":""}</span>
+    <span>${r.feitos} feito(s)${r.pulados?(/trocar_cena/.test(r.tipo)?`, ${r.pulados} não trocada(s)`:`, ${r.pulados} já estavam assim`):""}, ${r.chamadas} chamadas.${r.lote_id&&/^(automacoes|cenas|trocar_cena)$/.test(r.tipo)?" Dá para desfazer no Histórico.":""}</span>
     ${f.length?`<ul class="plain">${f.slice(0,20).map(x=>`<li>${esc(x.loja||x.home_id)}, ${esc(x.nome)}: ${esc(x.erro)}</li>`).join("")}</ul>`:""}</div>`;
   $("#pRes").scrollIntoView({behavior:"smooth",block:"nearest"});
   toast((r.ok?"":"Com falhas: ")+r.resumo,!r.ok);
+  if(/trocar_cena/.test(r.tipo)){S.troca.clear();pendBar();}
   if(/automacoes/.test(r.tipo)){const alvo=p.tipo==="automacoes"?p.acao==="ligar":null;[...S.pend.entries()].forEach(([k,v])=>{if(alvo===null||v.alvo===alvo)S.pend.delete(k);});pendBar();}
   if(/editar|cancelar/.test(r.tipo))editarMP(null);
   S.det={};carregar(false).then(()=>S.atual&&abrirLoja(S.atual)).catch(e=>toast(msgErro(e),true));if(/meio/.test(r.tipo))loadMP();
@@ -632,14 +664,15 @@ function mostrarLogin(){$("#login").hidden=false;S.pronto=false;tab();$$("#btnSy
   const er=new URLSearchParams(location.search).get("erro");$("#loginErro").textContent=er==="dominio"?"Use uma conta Google @sof.eco.br.":er?"O login não foi concluído. Tente de novo.":"";}
 
 /* ---------- estado da tela: sobrevive a troca de aba, de loja e a recarregar a página (só neste navegador) */
-function salvar(){mem.set("estado",{pend:[...S.pend.values()],uf:S.uf,q:$("#qLoja").value,acao:S.acao,tipo:S.tipo,qNome:$("#qNome").value,bulk:!$("#bulk").hidden,
+function salvar(){mem.set("estado",{pend:[...S.pend.values()],troca:[...S.troca.values()],bDe:$("#bDe").value,bPara:$("#bPara").value,uf:S.uf,q:$("#qLoja").value,acao:S.acao,tipo:S.tipo,qNome:$("#qNome").value,bulk:!$("#bulk").hidden,
   perfil:S.perfil,temp:S.temp,tempOn:$("#cTempOn").checked,vento:S.vento,cSel:[...S.cSel],escopo:S.escopo,mAlvo:[...S.mAlvo],
   m:{modo:S.mModo,nome:$("#mNome").value,data:$("#mData").value,fim:$("#mDataFim").value,corte:$("#mCorte").value,religar:$("#mReligar").value,off:$("#mOff").checked},salvoEm:Date.now()});}
 function setSeg(sel,v){$$(sel+" button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===v));}
 function restaurar(){const e=mem.get("estado",null);if(!e)return;
   if(Date.now()-(e.salvoEm||0)>7*864e5){mem.set("estado",null);return;}  // mais de 7 dias: começa limpo
-  (e.pend||[]).forEach(p=>S.pend.set(p.hid+"|"+p.id,p));
-  S.uf=e.uf||null;$("#qLoja").value=e.q||"";S.acao=e.acao||"desligar";setSeg("#segAcao",S.acao);S.tipo=e.tipo||"acionamento";setSeg("#segTipo",S.tipo);
+  (e.pend||[]).forEach(p=>S.pend.set(p.hid+"|"+p.id,p));(e.troca||[]).forEach(t=>S.troca.set(t.hid+"|"+t.id,t));
+  if(e.bDe)$("#bDe").value=e.bDe;if(e.bPara)$("#bPara").value=e.bPara;
+  S.uf=e.uf||null;$("#qLoja").value=e.q||"";S.acao=e.acao||"desligar";setSeg("#segAcao",S.acao);acaoUI();S.tipo=e.tipo||"acionamento";setSeg("#segTipo",S.tipo);
   $("#qNome").value=e.qNome||"";$("#bulk").hidden=!e.bulk;
   S.perfil=e.perfil||"T-HIGH";S.temp=e.temp||24;$("#cTempOn").checked=e.tempOn!==false;S.vento=e.vento??"";setSeg("#segVento",S.vento);(e.cSel||[]).forEach(x=>S.cSel.add(x));
   S.escopo=e.escopo||"loja";setSeg("#segEscopo",S.escopo);(e.mAlvo||[]).forEach(x=>S.mAlvo.add(x));

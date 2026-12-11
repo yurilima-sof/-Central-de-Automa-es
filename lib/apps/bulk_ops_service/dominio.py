@@ -200,6 +200,78 @@ def validar_feriado(ini: date, fim: date, religar: str, agora: datetime) -> str:
     return pausa
 
 
+# ------------------------------------------------------------------ Trocar a cena de uma automação
+ACOES_REGRAVAVEIS = ("ruleTrigger", "delay", "ruleEnable", "ruleDisable")
+CAMPOS_REGRA = ("name", "match_type", "conditions", "preconditions", "actions", "condition_rule", "background")
+
+
+def regra_de(aut: dict) -> dict:
+    """Só os campos que vão no PUT, como a Tuya devolveu (comparação e foto do desfazer)."""
+    return {k: aut[k] for k in CAMPOS_REGRA if aut.get(k) not in (None, "", [])}
+
+
+def assinatura(regra: dict) -> str:
+    """Identidade da regra para saber se mudou desde a prévia, ignorando o que a Tuya reformata
+    (data de criação dos horários que se repetem, propriedades vazias, fundo)."""
+    import json as _json
+    conds = []
+    for c in regra.get("conditions") or []:
+        d = dict(c.get("display") or {})
+        if (d.get("loops") or "0000000") != "0000000":
+            d.pop("date", None)
+        conds.append([c.get("entity_type"), c.get("entity_id"), sorted(d.items())])
+    acoes = [[a.get("action_executor"), a.get("entity_id"),
+              sorted((a.get("executor_property") or {}).items()) if a.get("action_executor") == "delay" else []]
+             for a in regra.get("actions") or []]
+    pre = [[p.get("cond_type"), sorted((p.get("display") or {}).items())] for p in regra.get("preconditions") or []]
+    return _json.dumps([(regra.get("name") or "").strip(), regra.get("match_type") or 1, conds, acoes, pre],
+                       ensure_ascii=False, default=str)
+
+
+def corpo_automacao(regra: dict) -> dict:
+    """Corpo completo do PUT a partir da regra lida. Nada é reinterpretado: horários, dias, fuso,
+    período de validade e demais ações seguem exatamente como vieram."""
+    acoes = []
+    for a in regra.get("actions") or []:
+        a = dict(a)
+        if a.get("action_executor") in ("ruleTrigger", "ruleEnable", "ruleDisable") and "executor_property" not in a:
+            a["executor_property"] = {}
+        acoes.append(a)
+    corpo = {k: v for k, v in regra.items() if k != "actions"}
+    corpo["actions"] = acoes
+    corpo.setdefault("match_type", 1)
+    return corpo
+
+
+def trocar_cena_na_regra(regra: dict, de: str, para: str) -> dict:
+    nova = dict(regra)
+    nova["actions"] = [({**a, "entity_id": para} if a.get("action_executor") == "ruleTrigger" and a.get("entity_id") == de
+                        else a) for a in regra.get("actions") or []]
+    return nova
+
+
+def motivo_nao_trocar(aut: dict, de: str | None, para: str | None, cenas_por_id: dict[str, dict]) -> str | None:
+    """Motivo para não trocar (ou None). aut = automação crua da Tuya."""
+    if classificar(aut, cenas_por_id) == "sistema":
+        return "automação do sistema (feriado/meio período): não mexe"
+    acoes = aut.get("actions") or []
+    if any(a.get("action_executor") not in ACOES_REGRAVAVEIS for a in acoes):
+        return "tem ação direta em máquina: troque pelo app da Tuya"
+    if not de or not any(a.get("action_executor") == "ruleTrigger" and a.get("entity_id") == de for a in acoes):
+        return "não dispara a cena de origem"
+    if not para or para not in cenas_por_id:
+        return "a cena de destino não existe nesta loja"
+    if de == para:
+        return "já dispara essa cena"
+    if SISTEMA_RE.search(cenas_por_id[para].get("name") or ""):
+        return "a cena de destino é do sistema"
+    antes = classificar(aut, cenas_por_id)
+    depois = classificar({**aut, "actions": trocar_cena_na_regra(aut, de, para)["actions"]}, cenas_por_id)
+    if antes != depois:
+        return f"a troca transformaria {antes} em {depois}"
+    return None
+
+
 def regras(executor: str, ids: list[str]) -> list[dict]:
     return [{"action_executor": executor, "entity_id": i, "executor_property": {}} for i in ids]
 

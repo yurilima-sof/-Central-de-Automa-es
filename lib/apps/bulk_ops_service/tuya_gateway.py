@@ -28,6 +28,7 @@ class Gateway(Protocol):
     async def apagar_cena(self, hid: str, sid: str) -> None: ...
     async def criar_automacao(self, hid: str, corpo: dict) -> str: ...
     async def apagar_automacao(self, hid: str, aid: str) -> None: ...
+    async def gravar_automacao(self, hid: str, aid: str, corpo: dict) -> None: ...
 
 
 class TuyaGateway:
@@ -86,3 +87,7 @@ class TuyaGateway:
 
     async def apagar_automacao(self, hid: str, aid: str) -> None:
         await self._r("DELETE", f"/v1.0/homes/{hid}/automations/{aid}")
+
+    async def gravar_automacao(self, hid: str, aid: str, corpo: dict) -> None:
+        """Regrava a automação inteira (PUT é replace completo: o corpo precisa vir completo)."""
+        await self._r("PUT", f"/v1.0/homes/{hid}/automations/{aid}", {"background": BG, **corpo})
