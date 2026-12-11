@@ -255,14 +255,34 @@ class Servico:
                     out[hid] |= set(info.get("pausadas") or [])
         return out
 
+    def _par_mesmo_ambiente(self, c_de: dict, cenas: list[dict], para_perfil: str) -> tuple[dict | None, str | None]:
+        """Cena do perfil de destino no mesmo ambiente da cena de origem (T-MEDIUM.SH -> T-LOW.SH)."""
+        validas = [c for c in cenas if D.perfil_da_cena(c.get("name") or "")]
+        alvos = [c for c in validas if D.perfil_da_cena(c.get("name") or "") == para_perfil]
+        if not alvos:
+            return None, f"a loja não tem cena {para_perfil}"
+        amb = D.ambiente_da_cena(c_de.get("name") or "")
+        mesmo = [c for c in alvos if D.ambiente_da_cena(c.get("name") or "") == amb]
+        if len(mesmo) == 1:
+            return mesmo[0], None
+        origem = [c for c in validas if D.perfil_da_cena(c.get("name") or "") == D.perfil_da_cena(c_de.get("name") or "")]
+        if len(alvos) == 1 and len(origem) == 1:  # loja com um ambiente só: nomes podem diferir à toa
+            return alvos[0], None
+        return None, f"não achei {para_perfil} do mesmo ambiente de {(c_de.get('name') or '').strip()}"
+
     async def planejar_trocar_cena(self, selecao: list[dict] | None = None, filtros: dict | None = None) -> dict:
-        """Prévia da troca da cena disparada por automações. Em massa: filtros {de, para, ufs, home_ids, tipos,
-        nome_contem} (de/para = perfil como T-MEDIUM, nome ou id). Pontual: selecao [{home_id, automation_id, de?, para}]."""
+        """Prévia da troca das cenas disparadas por automações.
+        Em massa: filtros {de, para, ufs, home_ids, tipos, nome_contem}. de/para = perfil (T-MEDIUM -> T-LOW):
+        cada cena de origem troca pela do mesmo ambiente (T-MEDIUM.SH -> T-LOW.SH). de/para também aceitam nome ou id.
+        Pontual: selecao [{home_id, automation_id, trocas: [{de, para}]}] (ou de/para direto, para quem dispara uma cena)."""
         f = filtros or {}
         rx = re.compile(f["nome_contem"], re.I) if f.get("nome_contem") else None
         escolha: dict[str, dict] = defaultdict(dict)
         for x in selecao or []:
-            escolha[str(x["home_id"])][x["automation_id"]] = {"de": x.get("de") or f.get("de"), "para": x.get("para") or f.get("para")}
+            tr = x.get("trocas") or [{"de": x.get("de") or f.get("de"), "para": x.get("para") or f.get("para")}]
+            escolha[str(x["home_id"])][x["automation_id"]] = tr
+        de_perfil = str(f.get("de") or "").upper() if str(f.get("de") or "").upper() in D.PERFIS else None
+        para_perfil = str(f.get("para") or "").upper() if str(f.get("para") or "").upper() in D.PERFIS else None
         if selecao:
             lojas = [self.loja(h) for h in escolha]
         else:
@@ -287,43 +307,73 @@ class Servico:
             por_id = {self._sid(c): c for c in cenas}
             for a in auts:
                 aid, nome = a.get("automation_id") or a.get("id"), (a.get("name") or "").strip()
-                gatilhos = [x.get("entity_id") for x in a.get("actions") or [] if x.get("action_executor") == "ruleTrigger"]
+                gatilhos = list(dict.fromkeys(x.get("entity_id") for x in a.get("actions") or []
+                                              if x.get("action_executor") == "ruleTrigger"))
+                mapa, motivo = {}, None
                 if selecao:
                     if aid not in escolha[hid]:
                         continue
-                    esc = escolha[hid][aid]
+                    for t in escolha[hid][aid]:
+                        c_de = self._cena_ref(cenas, t.get("de")) if t.get("de") else (
+                            por_id.get(gatilhos[0]) if len(gatilhos) == 1 else None)
+                        c_para = self._cena_ref(cenas, t.get("para"))
+                        if not t.get("de") and len(gatilhos) > 1:
+                            motivo = "dispara mais de uma cena: escolha qual trocar"
+                            break
+                        if c_de is None or self._sid(c_de) not in gatilhos:
+                            motivo = "não dispara a cena de origem"
+                            break
+                        if c_para is None:
+                            motivo = "a cena de destino não existe nesta loja"
+                            break
+                        mapa[self._sid(c_de)] = self._sid(c_para)
                 else:
                     if f.get("tipos") and D.classificar(a, por_id) not in f["tipos"]:
                         continue
                     if rx and not rx.search(nome):
                         continue
-                    esc = {"de": f["de"], "para": f["para"]}
-                c_de = self._cena_ref(cenas, esc["de"]) if esc["de"] else (por_id.get(gatilhos[0]) if len(gatilhos) == 1 else None)
-                c_para = self._cena_ref(cenas, esc["para"])
-                de, para = self._sid(c_de), self._sid(c_para)
-                if not selecao and de not in gatilhos:
-                    continue  # em massa: só as que disparam a cena de origem
-                if aid in pausadas[hid]:
+                    if de_perfil and para_perfil:
+                        origem = [g for g in gatilhos if por_id.get(g)
+                                  and D.perfil_da_cena(por_id[g].get("name") or "") == de_perfil]
+                        if not origem:
+                            continue  # não dispara nenhuma cena do perfil de origem
+                        for g in origem:
+                            c_para, motivo = self._par_mesmo_ambiente(por_id[g], cenas, para_perfil)
+                            if motivo:
+                                break
+                            mapa[g] = self._sid(c_para)
+                    else:
+                        c_de, c_para = self._cena_ref(cenas, f["de"]), self._cena_ref(cenas, f["para"])
+                        if not c_de or self._sid(c_de) not in gatilhos:
+                            continue
+                        if not c_para:
+                            motivo = "a cena de destino não existe nesta loja"
+                        else:
+                            mapa[self._sid(c_de)] = self._sid(c_para)
+                mapa = {d_: p_ for d_, p_ in mapa.items() if d_ != p_}
+                if not motivo and aid in pausadas[hid]:
                     motivo = "está pausada por um meio período ou feriado em andamento"
-                elif not esc["de"] and len(gatilhos) > 1:
-                    motivo = "dispara mais de uma cena: escolha qual trocar"
-                else:
-                    motivo = D.motivo_nao_trocar(a, de, para, por_id)
+                if not motivo and not mapa:
+                    motivo = "já dispara essa cena"
+                if not motivo:
+                    motivo = D.motivo_nao_trocar(a, mapa, None, por_id)
                 if motivo:
                     ignoradas.append({"home_id": hid, "loja": l["nome"], "nome": nome, "motivo": motivo})
                     continue
+                trocas = [{"de": d_, "de_nome": (por_id[d_].get("name") or "").strip(),
+                           "para": p_, "para_nome": (por_id[p_].get("name") or "").strip()} for d_, p_ in mapa.items()]
                 regra = D.regra_de(a)
                 itens.append({"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "id": aid, "nome": nome,
                               "tipo": D.classificar(a, por_id), "ativa": bool(a.get("enabled")),
-                              "horarios": [h["time"] for h in D.horarios(a)],
-                              "de": de, "de_nome": c_de.get("name"), "para": para, "para_nome": c_para.get("name"),
-                              "esperado": D.assinatura(regra), "nova": D.trocar_cena_na_regra(regra, de, para), "antes": regra})
+                              "horarios": [h["time"] for h in D.horarios(a)], "trocas": trocas,
+                              "de_nome": ", ".join(t["de_nome"] for t in trocas),
+                              "para_nome": ", ".join(t["para_nome"] for t in trocas),
+                              "esperado": D.assinatura(regra), "nova": D.trocar_cena_na_regra(regra, mapa), "antes": regra})
         if not itens:
             raise ValueError("Nada a trocar. " + "; ".join(
                 f"{x['loja']}{', ' + x['nome'] if x.get('nome') else ''}: {x['motivo']}" for x in (ignoradas + bloqueadas)[:8]))
         n_lojas = len({i["home_id"] for i in itens})
-        pares = {(D.perfil_da_cena(i["de_nome"] or "") or i["de_nome"], D.perfil_da_cena(i["para_nome"] or "") or i["para_nome"]) for i in itens}
-        rot = f"{next(iter(pares))[0]} por {next(iter(pares))[1]}" if len(pares) == 1 else "a cena"
+        rot = f"{de_perfil} por {para_perfil}" if (de_perfil and para_perfil and not selecao) else "a cena"
         return self._novo_plano("trocar_cena", f"trocar {rot} em {len(itens)} automação(ões) de {n_lojas} loja(s)", itens,
                                 len(itens) + 2 * n_lojas, {"bloqueadas": bloqueadas, "ignoradas": ignoradas})
 
@@ -388,7 +438,9 @@ class Servico:
             tipo = "desfazer_cenas"
         elif lote["tipo"] == "trocar_cena":
             itens = [{**f, "esperado": f["assinatura_depois"], "nova": f["antes"],
-                      "de": f["para"], "de_nome": f["para_nome"], "para": f["de"], "para_nome": f["de_nome"]}
+                      "trocas": [{"de": t["para"], "de_nome": t["para_nome"], "para": t["de"], "para_nome": t["de_nome"]}
+                                 for t in f.get("trocas") or []],
+                      "de_nome": f["para_nome"], "para_nome": f["de_nome"]}
                      for f in lote["foto"] if f.get("alterado")]
             tipo = "desfazer_trocar_cena"
         else:
@@ -848,7 +900,7 @@ class Servico:
                     ativa = bool(a.get("enabled"))
                     mudadas.append((it, ativa))
                     foto.append({"home_id": hid, "loja": l["nome"], "id": it["id"], "nome": it["nome"], "alterado": True,
-                                 "de": it["de"], "de_nome": it["de_nome"], "para": it["para"], "para_nome": it["para_nome"],
+                                 "trocas": it["trocas"], "de_nome": it["de_nome"], "para_nome": it["para_nome"],
                                  "ativa": ativa, "antes": D.regra_de(a), "assinatura_depois": D.assinatura(it["nova"])})
                 if mudadas:
                     try:
@@ -860,7 +912,8 @@ class Servico:
                     except Exception as ex:  # noqa: BLE001
                         falhas.append({"home_id": hid, "loja": l["nome"], "nome": "conferência",
                                        "erro": f"não deu para conferir se continuaram ligadas/desligadas: {_erro(ex)}"})
-                    self._atualizar_cache_cenas(hid, {it["id"]: (it["de_nome"], it["para_nome"]) for it, _ in mudadas})
+                    self._atualizar_cache_cenas(hid, {it["id"]: {t["de_nome"]: t["para_nome"] for t in it["trocas"]}
+                                                      for it, _ in mudadas})
         lote_id = self._salvar_lote(p, foto)
         falhas += [{"loja": x["loja"], "nome": x["nome"], "erro": f"não trocada: {x['motivo']}"} for x in pulados]
         return {"ok": not falhas, "lote_id": lote_id, "feitos": feitos, "pulados": len(pulados),
@@ -870,8 +923,9 @@ class Servico:
         def fn(inv):
             for a in (inv.get(hid) or {}).get("automacoes") or []:
                 if a["id"] in trocas:
-                    de, para = trocas[a["id"]]
-                    a["cenas"] = [para if c == de else c for c in a.get("cenas") or []]
+                    m = trocas[a["id"]]
+                    a["cenas"] = [m.get((c or "").strip(), c) for c in a.get("cenas") or []]
+                    a.pop("cenas_ids", None)  # volta na próxima leitura da loja
             return inv
         self.db.atualizar("inventario", {}, fn)
 

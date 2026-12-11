@@ -97,6 +97,7 @@ def resumo_automacao(aut: dict, cenas_por_id: dict[str, dict]) -> dict:
         "janelas": janelas(aut),
         "cenas": [cenas_por_id.get(a.get("entity_id"), {}).get("name") for a in aut.get("actions") or []
                   if a.get("action_executor") == "ruleTrigger"],
+        "cenas_ids": [a.get("entity_id") for a in aut.get("actions") or [] if a.get("action_executor") == "ruleTrigger"],
     }
 
 
@@ -243,15 +244,28 @@ def corpo_automacao(regra: dict) -> dict:
     return corpo
 
 
-def trocar_cena_na_regra(regra: dict, de: str, para: str) -> dict:
+def trocar_cena_na_regra(regra: dict, de: str | dict, para: str | None = None) -> dict:
+    """Troca a(s) cena(s) disparada(s). de pode ser um id (com para) ou um mapa {id_de: id_para}."""
+    mapa = de if isinstance(de, dict) else {de: para}
     nova = dict(regra)
-    nova["actions"] = [({**a, "entity_id": para} if a.get("action_executor") == "ruleTrigger" and a.get("entity_id") == de
-                        else a) for a in regra.get("actions") or []]
+    nova["actions"] = [({**a, "entity_id": mapa[a.get("entity_id")]}
+                        if a.get("action_executor") == "ruleTrigger" and a.get("entity_id") in mapa else a)
+                       for a in regra.get("actions") or []]
     return nova
 
 
-def motivo_nao_trocar(aut: dict, de: str | None, para: str | None, cenas_por_id: dict[str, dict]) -> str | None:
-    """Motivo para não trocar (ou None). aut = automação crua da Tuya."""
+def motivo_nao_trocar(aut: dict, de, para: str | None, cenas_por_id: dict[str, dict]) -> str | None:
+    """Motivo para não trocar (ou None). aut = automação crua da Tuya. de/para: ids, ou de = mapa {id_de: id_para}."""
+    if isinstance(de, dict):
+        if not de:
+            return "nenhuma cena a trocar"
+        for d_, p_ in de.items():
+            m = motivo_nao_trocar(aut, d_, p_, cenas_por_id)
+            if m and not m.startswith("a troca transformaria"):
+                return m
+        antes = classificar(aut, cenas_por_id)
+        depois = classificar({**aut, "actions": trocar_cena_na_regra(aut, de)["actions"]}, cenas_por_id)
+        return f"a troca transformaria {antes} em {depois}" if antes != depois else None
     if classificar(aut, cenas_por_id) == "sistema":
         return "automação do sistema (feriado/meio período): não mexe"
     acoes = aut.get("actions") or []
@@ -315,13 +329,31 @@ def cena_desligar(cenas: list[dict]) -> dict | None:
 
 
 # ------------------------------------------------------------------ cenas padrão
-def perfil_da_cena(nome: str) -> str | None:
-    if SISTEMA_RE.search(nome or ""):
+# T-HIGH, T-MEDIUM (ou T-MÉDIUM), T-LOW, T-FREEZER no início ou depois de . espaço |; depois dele não pode vir
+# letra minúscula (aceita "T-MEDIUM[1]", "T-HIGH.SH", "T-HIGHVendaDireta"). Companheiras ·vento não são perfil.
+_PERFIL_RE = re.compile(r"(?:^|[.\s|])(?i:T-(HIGH|M[EÉ]DIUM|LOW|FREEZER))(?![a-zà-ÿ])")
+
+
+def _achar_perfil(nome: str):
+    if not nome or SISTEMA_RE.search(nome) or VENTO_RE.search(nome):
         return None
-    for p in PERFIS:
-        if re.search(rf"(?:^|[.\s]){re.escape(p)}(?:$|[.\s|])", nome or "", re.I):
-            return p
-    return None
+    return _PERFIL_RE.search(nome)
+
+
+def perfil_da_cena(nome: str) -> str | None:
+    m = _achar_perfil(nome)
+    return f"T-{m.group(1).upper().replace('É', 'E')}" if m else None
+
+
+def ambiente_da_cena(nome: str) -> str | None:
+    """Nome da cena sem o perfil e sem o código da loja: "0009.T-MEDIUM.SH" e "0009.T-LOW.SH" dão o mesmo
+    ambiente ("#SH"). Serve para trocar uma cena pela do mesmo ambiente."""
+    m = _achar_perfil(nome)
+    if not m:
+        return None
+    s = (nome[:m.start(1) - 2] + "#" + nome[m.end(1):]).upper().replace("É", "E")
+    s = re.sub(r"^\s*\d+", "", s)
+    return re.sub(r"[^0-9A-Z#\[\]]", "", s)
 
 
 def _props_ac(a: dict) -> dict | None:

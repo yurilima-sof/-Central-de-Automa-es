@@ -170,9 +170,12 @@ button,input,select{font:inherit;color:inherit}
 .cenasel{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:var(--t-sm);color:var(--muted);max-width:100%}
 .cenasel select{background:var(--sky);color:var(--navy);border:1px solid transparent;border-radius:999px;padding:4px 26px 4px 10px;font-weight:600;font-size:var(--t-sm);min-height:32px;max-width:min(100%,260px);cursor:pointer}
 .cenasel select:hover{border-color:var(--ctl)}
+.cenasel-g{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:6px}
+.cenasel-g .cenasel{margin-top:0}
+.cenasel select.is-mudou,:root .cenasel select.is-mudou{background:var(--warn-bg);color:var(--warn)}
 [data-theme=dark] .cenasel select{color:#fff}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]) .cenasel select{color:#fff}:root:not([data-theme=light]) .seg button[aria-pressed=true]{background:var(--navy-2);color:#fff}}
-.auto.is-troca .cenasel select{background:var(--warn-bg);color:var(--warn)}
+
 .auto.is-pend{border-color:var(--gold);background:var(--warn-bg)}
 .auto.is-pend .auto__d b{color:var(--warn)}
 .auto.is-dim{opacity:.6}
@@ -446,12 +449,18 @@ function cenasTroca(a,d){  // cenas que a automação pode passar a disparar sem
   if(!["acionamento","desligamento"].includes(a.tipo))return[];
   return (d.cenas||[]).filter(c=>!CENA_SIS.test(c.nome)&&(a.tipo==="desligamento"?CENA_OFF.test(c.nome):!CENA_OFF.test(c.nome)))
     .sort((x,y)=>(!!y.perfil-!!x.perfil)||x.nome.localeCompare(y.nome));}
-function seletorCena(a,d,l,k){const cs=(a.cenas||[]).filter(Boolean);if(!cs.length)return"";
-  const t=S.troca.get(k),ops=cenasTroca(a,d).filter(c=>c.nome!==cs[0]);
-  if(cs.length>1||!l.liberada||S.eu?.papel==="leitura"||!ops.length)return"";
-  const atual=cs[0],sel=t?t.para_id:"";
-  return `<label class="cenasel">Dispara<select data-troca="${esc(k)}" aria-label="Cena que ${esc(a.nome)} dispara">
-    <option value="" ${sel?"":"selected"}>${esc(atual)}</option>${ops.map(c=>`<option value="${esc(c.id)}" ${sel===c.id?"selected":""}>${esc(c.nome)}</option>`).join("")}</select></label>`;}
+function cenasDa(a){  // cenas distintas que a automação dispara: [{ref, nome}] (ref = id quando a leitura trouxe)
+  const ids=a.cenas_ids||[],vis=new Set(),out=[];
+  (a.cenas||[]).forEach((n,i)=>{if(!n)return;const ref=ids[i]||n.trim();if(vis.has(ref))return;vis.add(ref);out.push({ref,nome:n.trim()});});
+  return out;}
+function seletorCena(a,d,l,k){
+  const lista=cenasDa(a);if(!lista.length||!l.liberada||S.eu?.papel==="leitura")return"";
+  const base=cenasTroca(a,d),tr=(S.troca.get(k)||{}).trocas||{};
+  const sels=lista.map(c=>{const ops=base.filter(x=>x.id!==c.ref&&x.nome!==c.nome);if(!ops.length)return"";const sel=tr[c.ref]?.para_id||"";
+    return `<label class="cenasel">${lista.length>1?"":"Dispara"}<select class="${sel?"is-mudou":""}" data-troca="${esc(k)}" data-de="${esc(c.ref)}" data-de-nome="${esc(c.nome)}" aria-label="Cena ${esc(c.nome)} de ${esc(a.nome)}">
+      <option value="" ${sel?"":"selected"}>${esc(c.nome)}</option>${ops.map(o=>`<option value="${esc(o.id)}" ${sel===o.id?"selected":""}>${esc(o.nome)}</option>`).join("")}</select></label>`;}).filter(Boolean);
+  if(!sels.length)return"";
+  return lista.length>1?`<div class="cenasel-g"><span class="sm muted">Dispara</span>${sels.join("")}</div>`:sels[0];}
 function renderRoom(){
   const hid=S.atual,l=S.lojas.find(x=>x.home_id===hid),d=S.det[hid];if(!l||!d)return;
   const auts=(d.automacoes||[]).filter(a=>a.tipo!=="sistema"),c=l.contagem||{};
@@ -470,15 +479,17 @@ function renderRoom(){
         ${l.liberada?`<label class="sw" title="${on===g.length?"Desligar todas":"Ligar todas"}"><input type="checkbox" data-grp="${t}" ${on===g.length?"checked":""} aria-label="${on===g.length?"Desligar":"Ligar"} todas de ${nome}"><span></span></label>`:""}</div>
         <div class="autos">${g.map(a=>{const k=hid+"|"+a.id,p=S.pend.get(k),v=efet(a),tr=S.troca.get(k),sc=seletorCena(a,d,l,k);
           return `<div class="auto ${v?"":"auto--off"} ${p||tr?"is-pend":""} ${tr?"is-troca":""}"><span class="auto__ic">${IC[a.gatilho]||IC.outro}</span>
-            <div><div class="auto__n">${esc(a.nome)}</div><div class="auto__d">${p?`<b>Vai ${p.alvo?"ligar":"desligar"} depois da prévia.</b> `:""}${tr?`<b>Vai disparar ${esc(tr.para_nome)} depois da prévia.</b> `:""}${esc(sc?descrSemCena(a):descr(a))}</div>${sc}</div>
+            <div><div class="auto__n">${esc(a.nome)}</div><div class="auto__d">${p?`<b>Vai ${p.alvo?"ligar":"desligar"} depois da prévia.</b> `:""}${tr?`<b>Vai trocar ${Object.values(tr.trocas).map(t=>`${esc(t.de_nome)} por ${esc(t.para_nome)}`).join(", ")} depois da prévia.</b> `:""}${esc(sc?descrSemCena(a):descr(a))}</div>${sc}</div>
             <label class="sw"><input type="checkbox" data-k="${esc(k)}" ${v?"checked":""} ${l.liberada?"":"disabled"} aria-label="${esc(a.nome)}"><span></span></label></div>`;}).join("")}</div></div>`;}).join("")}`;
   $("#lerLoja").onclick=e=>busy(e.target.closest("button"),async()=>{S.det[hid]=await call("loja_detalhe",{home_id:hid,atualizar:true});const inv=await call("inventario",{});S.lojas=norm(inv.lojas);renderHomes();renderRoom();toast("Loja lida da Tuya");});
 }
 $("#room").addEventListener("change",e=>{
   const hid=S.atual,d=S.det[hid];if(!d)return;
   const marcar=(a,alvo)=>{const k=hid+"|"+a.id;if(alvo===a.ativa)S.pend.delete(k);else S.pend.set(k,{hid,id:a.id,nome:a.nome,alvo});};
-  if(e.target.dataset.troca!==undefined){const k=e.target.dataset.troca,a=d.automacoes.find(x=>hid+"|"+x.id===k),v=e.target.value;
-    if(!v)S.troca.delete(k);else{const c=(d.cenas||[]).find(x=>x.id===v);S.troca.set(k,{hid,id:a.id,nome:a.nome,de_nome:a.cenas[0],para_id:v,para_nome:c?c.nome:v});}}
+  if(e.target.dataset.troca!==undefined){const k=e.target.dataset.troca,a=d.automacoes.find(x=>hid+"|"+x.id===k),v=e.target.value,de=e.target.dataset.de;
+    const t=S.troca.get(k)||{hid,id:a.id,nome:a.nome,trocas:{}};
+    if(!v)delete t.trocas[de];else{const c=(d.cenas||[]).find(x=>x.id===v);t.trocas[de]={de_nome:e.target.dataset.deNome,para_id:v,para_nome:c?c.nome:v};}
+    Object.keys(t.trocas).length?S.troca.set(k,t):S.troca.delete(k);}
   else if(e.target.dataset.k){const a=d.automacoes.find(x=>hid+"|"+x.id===e.target.dataset.k);marcar(a,e.target.checked);}
   else if(e.target.dataset.grp){d.automacoes.filter(a=>a.tipo===e.target.dataset.grp).forEach(a=>marcar(a,e.target.checked));}
   else return;
@@ -487,7 +498,9 @@ $("#room").addEventListener("change",e=>{
 function podarPend(hid){  // mudança guardada que já não faz sentido (automação sumiu ou já está no estado pedido) sai da lista
   const auts=S.det[hid]?.automacoes;if(!auts)return;
   for(const [k,p] of [...S.pend.entries()]){if(p.hid!==hid)continue;const a=auts.find(x=>x.id===p.id);if(!a||a.ativa===p.alvo)S.pend.delete(k);}
-  for(const [k,t] of [...S.troca.entries()]){if(t.hid!==hid)continue;const a=auts.find(x=>x.id===t.id);if(!a||(a.cenas||[])[0]!==t.de_nome)S.troca.delete(k);}
+  for(const [k,t] of [...S.troca.entries()]){if(t.hid!==hid)continue;const a=auts.find(x=>x.id===t.id);
+    const refs=a?cenasDa(a).map(c=>c.ref):[];Object.keys(t.trocas||{}).forEach(de=>{if(!refs.includes(de))delete t.trocas[de];});
+    if(!a||!Object.keys(t.trocas||{}).length)S.troca.delete(k);}
   pendBar();salvar();
 }
 function pendBar(){
@@ -501,7 +514,7 @@ function pendBar(){
 const selPend=alvo=>[...S.pend.values()].filter(p=>p.alvo===alvo).map(p=>({home_id:p.hid,automation_id:p.id}));
 $("#pendOff").onclick=e=>busy(e.target,async()=>mostrarPlano(await call("planejar_automacoes",{acao:"desligar",selecao:selPend(false)})));
 $("#pendOn").onclick=e=>busy(e.target,async()=>mostrarPlano(await call("planejar_automacoes",{acao:"ligar",selecao:selPend(true)})));
-$("#pendTroca").onclick=e=>busy(e.target,async()=>mostrarPlano(await call("planejar_automacoes",{acao:"trocar_cena",selecao:[...S.troca.values()].map(t=>({home_id:t.hid,automation_id:t.id,de:t.de_nome,para:t.para_id}))})));
+$("#pendTroca").onclick=e=>busy(e.target,async()=>mostrarPlano(await call("planejar_automacoes",{acao:"trocar_cena",selecao:[...S.troca.values()].map(t=>({home_id:t.hid,automation_id:t.id,trocas:Object.entries(t.trocas).map(([de,v])=>({de,para:v.para_id}))}))})));
 $("#pendClr").onclick=()=>{S.pend.clear();S.troca.clear();pendBar();renderRoom();};
 
 /* ---------- cenas */
@@ -610,8 +623,8 @@ function corpo(p){
       <details class="sm"><summary class="muted">Continuam como estão (${it.continuam.length})</summary><ul class="plain">${it.continuam.map(a=>`<li>${esc(a.nome)} <span class="muted">(${esc(a.motivo)})</span></li>`).join("")}</ul></details></div>`).join("");
   if(p.tipo==="cenas")return bloq+tabela(["Loja","Cena","Máquinas","Mudanças","Observação"],p.itens.map(i=>[i.loja,i.nome,i.acs,i.mudancas,(i.avisos||[]).join("; ")]),[2,3])+
     ((p.ignoradas||[]).length?`<details class="sm"><summary class="muted">Ignoradas (${p.ignoradas.length})</summary><ul class="plain">${p.ignoradas.map(i=>`<li>${esc(i.loja)}${i.nome?", "+esc(i.nome):""}: ${esc(i.motivo)}</li>`).join("")}</ul></details>`:"");
-  if(/trocar_cena/.test(p.tipo))return bloq+`<p class="sm muted" style="margin:0">Só a cena muda. Horários, dias e se está ligada ou desligada continuam iguais.</p>`+
-    tabela(["Loja","Automação","Horários","Dispara hoje","Passa a disparar"],p.itens.map(i=>[i.loja,i.nome,(i.horarios||[]).join(", "),i.de_nome||"",i.para_nome||""]),[])+
+  if(/trocar_cena/.test(p.tipo))return bloq+`<p class="sm muted" style="margin:0">Só a cena muda. Horários, dias e se está ligada ou desligada continuam iguais. Em lojas com vários ambientes, cada cena troca pela do mesmo ambiente.</p>`+
+    tabela(["Loja","Automação","Horários","Troca"],p.itens.map(i=>[i.loja,i.nome,(i.horarios||[]).join(", "),(i.trocas||[]).length?i.trocas.map(t=>`${t.de_nome} → ${t.para_nome}`).join("; "):`${i.de_nome||""} → ${i.para_nome||""}`]),[])+
     ((p.ignoradas||[]).length?`<details class="sm"><summary class="muted">Ficam de fora (${p.ignoradas.length})</summary><ul class="plain">${p.ignoradas.map(i=>`<li>${esc(i.loja)}${i.nome?", "+esc(i.nome):""}: ${esc(i.motivo)}</li>`).join("")}</ul></details>`:"")+
     (p.total_itens>p.itens.length?`<p class="sm muted" style="margin:0">Mostrando ${p.itens.length} de ${p.total_itens}. Todas entram.</p>`:"");
   if(p.tipo==="cancelar_meio_periodo")return tabela(["Loja","Automações pausadas"],p.itens.map(i=>[i.loja,(i.pausadas||[]).length]),[1]);
@@ -672,7 +685,7 @@ function salvar(){mem.set("estado",{pend:[...S.pend.values()],troca:[...S.troca.
 function setSeg(sel,v){$$(sel+" button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===v));}
 function restaurar(){const e=mem.get("estado",null);if(!e)return;
   if(Date.now()-(e.salvoEm||0)>7*864e5){mem.set("estado",null);return;}  // mais de 7 dias: começa limpo
-  (e.pend||[]).forEach(p=>S.pend.set(p.hid+"|"+p.id,p));(e.troca||[]).forEach(t=>S.troca.set(t.hid+"|"+t.id,t));
+  (e.pend||[]).forEach(p=>S.pend.set(p.hid+"|"+p.id,p));(e.troca||[]).forEach(t=>{if(t.trocas)S.troca.set(t.hid+"|"+t.id,t);});
   if(e.bDe)$("#bDe").value=e.bDe;if(e.bPara)$("#bPara").value=e.bPara;
   S.uf=e.uf||null;$("#qLoja").value=e.q||"";S.acao=e.acao||"desligar";setSeg("#segAcao",S.acao);acaoUI();S.tipo=e.tipo||"acionamento";setSeg("#segTipo",S.tipo);
   $("#qNome").value=e.qNome||"";$("#bulk").hidden=!e.bulk;
