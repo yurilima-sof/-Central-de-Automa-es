@@ -656,6 +656,8 @@ function resultado(r,p){
   $("#pRes").scrollIntoView({behavior:"smooth",block:"nearest"});
   toast((r.ok?"":"Com falhas: ")+r.resumo,!r.ok);
   if(/trocar_cena/.test(r.tipo)){S.troca.clear();pendBar();}
+  if(r.tipo==="cenas"){S.cSel.clear();renderCLojas();cCheck();salvar();}  // depois de gravar, desmarca as lojas
+  if(r.tipo==="meio_periodo"){S.mAlvo.clear();renderMAlvo();mCheck();salvar();}
   if(/automacoes/.test(r.tipo)){const alvo=p.tipo==="automacoes"?p.acao==="ligar":null;[...S.pend.entries()].forEach(([k,v])=>{if(alvo===null||v.alvo===alvo)S.pend.delete(k);});pendBar();}
   if(/editar|cancelar/.test(r.tipo))editarMP(null);
   S.det={};carregar(false).then(()=>S.atual&&abrirLoja(S.atual)).catch(e=>toast(msgErro(e),true));if(/meio/.test(r.tipo))loadMP();
@@ -684,7 +686,7 @@ function mostrarLogin(){$("#login").hidden=false;S.pronto=false;tab();$$("#btnSy
 
 /* ---------- estado da tela: sobrevive a troca de aba, de loja e a recarregar a página (só neste navegador) */
 function salvar(){mem.set("estado",{pend:[...S.pend.values()],troca:[...S.troca.values()],bDe:$("#bDe").value,bPara:$("#bPara").value,uf:S.uf,q:$("#qLoja").value,acao:S.acao,tipo:S.tipo,qNome:$("#qNome").value,bulk:!$("#bulk").hidden,
-  perfil:S.perfil,temp:S.temp,tempOn:$("#cTempOn").checked,vento:S.vento,cSel:[...S.cSel],escopo:S.escopo,mAlvo:[...S.mAlvo],
+  perfil:S.perfil,temp:S.temp,tempOn:$("#cTempOn").checked,vento:S.vento,escopo:S.escopo,
   m:{modo:S.mModo,nome:$("#mNome").value,data:$("#mData").value,fim:$("#mDataFim").value,corte:$("#mCorte").value,religar:$("#mReligar").value,off:$("#mOff").checked},salvoEm:Date.now()});}
 function setSeg(sel,v){$$(sel+" button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v===v));}
 function restaurar(){const e=mem.get("estado",null);if(!e)return;
@@ -693,8 +695,8 @@ function restaurar(){const e=mem.get("estado",null);if(!e)return;
   if(e.bDe)$("#bDe").value=e.bDe;if(e.bPara)$("#bPara").value=e.bPara;
   S.uf=e.uf||null;$("#qLoja").value=e.q||"";S.acao=e.acao||"desligar";setSeg("#segAcao",S.acao);acaoUI();S.tipo=e.tipo||"acionamento";setSeg("#segTipo",S.tipo);
   $("#qNome").value=e.qNome||"";$("#bulk").hidden=!e.bulk;
-  S.perfil=e.perfil||"T-HIGH";S.temp=e.temp||24;$("#cTempOn").checked=e.tempOn!==false;S.vento=e.vento??"";setSeg("#segVento",S.vento);(e.cSel||[]).forEach(x=>S.cSel.add(x));
-  S.escopo=e.escopo||"loja";setSeg("#segEscopo",S.escopo);(e.mAlvo||[]).forEach(x=>S.mAlvo.add(x));
+  S.perfil=e.perfil||"T-HIGH";S.temp=e.temp||24;$("#cTempOn").checked=e.tempOn!==false;S.vento=e.vento??"";setSeg("#segVento",S.vento);
+  S.escopo=e.escopo||"loja";setSeg("#segEscopo",S.escopo);
   if(e.m){if(e.m.modo==="feriado")setModo("feriado",true);$("#mNome").value=e.m.nome||TXT_MODO[S.mModo].nome;if(e.m.data&&e.m.data>=hoje())$("#mData").value=e.m.data;if(e.m.fim&&e.m.fim>=$("#mData").value)$("#mDataFim").value=e.m.fim;$("#mCorte").value=e.m.corte||"14:00";$("#mReligar").value=e.m.religar||"23:50";$("#mOff").checked=e.m.off!==false;}
   if(!location.hash&&mem.get("aba",""))history.replaceState(null,"","#"+mem.get("aba",""));
 }
