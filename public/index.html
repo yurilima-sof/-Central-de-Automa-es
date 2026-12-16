@@ -97,6 +97,9 @@ button,input,select{font:inherit;color:inherit}
 .btn--primary .cost{color:var(--on-gold);opacity:.8}
 .why{font-size:var(--t-sm);color:var(--warn)}
 .muted{color:var(--muted)}.sm{font-size:var(--t-sm)}
+/* navegação por cursor (F7) mostra uma barra em qualquer texto: só os campos de digitação a exibem */
+body{caret-color:transparent}
+input,textarea,[contenteditable=true]{caret-color:auto}
 .seg{display:inline-flex;flex-wrap:wrap;align-self:flex-start;width:fit-content;max-width:100%;background:none;border:0;padding:0;gap:6px}
 .seg button{border:1px solid var(--line-2);background:var(--surface);border-radius:999px;padding:7px 14px;cursor:pointer;min-height:38px;font-weight:600;color:var(--ink)}
 .seg button:hover{border-color:var(--ctl)}

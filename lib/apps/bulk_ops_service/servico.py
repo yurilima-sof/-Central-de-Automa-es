@@ -940,6 +940,58 @@ class Servico:
             return inv
         self.db.atualizar("inventario", {}, fn)
 
+    @staticmethod
+    def _e_2050(ex: Exception) -> bool:
+        return getattr(ex, "code", None) == 2050 or "[2050]" in str(getattr(ex, "message", ex))
+
+    @staticmethod
+    def _sem_delays_sobrando(acoes: list[dict]) -> list[dict]:
+        """Tira delays no início, no fim e repetidos (a Tuya recusa dois delays seguidos: 2522)."""
+        out: list[dict] = []
+        for a in acoes:
+            if a.get("action_executor") == "delay" and (not out or out[-1].get("action_executor") == "delay"):
+                continue
+            out.append(a)
+        while out and out[-1].get("action_executor") == "delay":
+            out.pop()
+        return out
+
+    async def _isolar_2050(self, hid: str, cena: dict, novas: list[dict]) -> tuple[list[dict], list[dict], int]:
+        """A Tuya recusou a cena inteira (2050: a biblioteca IR de alguma máquina não tem a combinação).
+        Testa cada máquina numa cena temporária (DIN-TESTE, nunca disparada, apagada no fim) e devolve
+        (ações a gravar, recusadas, total de máquinas). Quem recusou fica com a ação que já tinha na cena."""
+        maquinas = [a for a in novas if a.get("action_executor") in ("dpIssue", "irIssueVii") and a.get("entity_id")]
+        antigas = {a["entity_id"]: a for a in _normalizar_acoes(cena.get("actions") or [])
+                   if a.get("action_executor") in ("dpIssue", "irIssueVii")}
+        nomes = {a.get("entity_id"): a.get("entity_name") for a in cena.get("actions") or []}
+        neutra = next(({"action_executor": "ruleEnable", "entity_id": a.get("automation_id") or a.get("id"),
+                        "executor_property": {}} for a in await self.gw.automacoes(hid) if a.get("enabled")), None)
+        if not neutra:
+            raise ValueError("loja sem automação ativa para montar a cena de teste")
+        tmp = await self.gw.criar_cena(hid, f"DIN-TESTE {(cena.get('name') or '').strip()}", [neutra])
+        recusadas = []
+        try:
+            for a in maquinas:
+                try:
+                    await self.gw.gravar_cena(hid, tmp, "DIN-TESTE", [a])
+                except Exception as ex:  # noqa: BLE001
+                    if not self._e_2050(ex):
+                        raise
+                    recusadas.append({"entity_id": a["entity_id"], "nome": nomes.get(a["entity_id"]) or a["entity_id"],
+                                      "pedido": dict(a.get("executor_property") or {}),
+                                      "manteve": a["entity_id"] in antigas})
+        finally:
+            await self._apagar_quieto(self.gw.apagar_cena, hid, tmp)
+        fora = {r["entity_id"] for r in recusadas}
+        acoes = [antigas[a["entity_id"]] if a.get("entity_id") in fora else a
+                 for a in novas if a.get("entity_id") not in fora or a["entity_id"] in antigas]
+        return self._sem_delays_sobrando(acoes), recusadas, len(maquinas)
+
+    @staticmethod
+    def _txt_pedido(p: dict) -> str:
+        partes = [f"{p['T']} °C" if "T" in p else "", f"vento {p['F']}" if "F" in p else ""]
+        return " e ".join(x for x in partes if x) or "esse comando"
+
     async def _exec_cenas(self, p: dict) -> dict:
         foto, falhas, feitos, pulados = [], [], 0, 0
         for hid, itens in _agrupar(p["itens"]).items():
@@ -952,7 +1004,7 @@ class Servico:
                 except Exception as ex:  # noqa: BLE001
                     falhas += [{"home_id": hid, "nome": i["nome"], "erro": _erro(ex)} for i in itens]
                     continue
-                gravadas = []
+                gravadas, parciais = [], {}
                 for it in itens:
                     c = por_id.get(it["id"])
                     if not c:
@@ -976,15 +1028,35 @@ class Servico:
                         feitos += 1
                         gravadas.append(it["id"])
                     except Exception as ex:  # noqa: BLE001
-                        falhas.append({"home_id": hid, "nome": c.get("name"), "erro": _erro(ex)})
                         reg["alterado"] = bool(r["vento_cena"])  # a ·vento pode ter sido gravada
+                        erro = _erro(ex)
+                        if self._e_2050(ex):
+                            try:
+                                acoes, rec, total = await self._isolar_2050(hid, c, r["principal"])
+                                if not rec:
+                                    erro = "a Tuya recusou o conjunto (2050), mas cada máquina sozinha aceitou"
+                                elif len(rec) == total:
+                                    erro = f"nenhuma máquina aceita {self._txt_pedido(rec[0]['pedido'])} (2050)"
+                                else:
+                                    await self.gw.gravar_cena(hid, it["id"], c.get("name"), acoes)
+                                    reg["alterado"] = True
+                                    feitos += 1
+                                    gravadas.append(it["id"])
+                                    parciais[it["id"]] = {x["entity_id"] for x in rec}
+                                    erro = (f"{', '.join(x['nome'] for x in rec)} não aceita(m) "
+                                            f"{self._txt_pedido(rec[0]['pedido'])} (2050) e ficou(aram) como estava(m); "
+                                            f"as outras {total - len(rec)} máquina(s) foram gravadas")
+                            except Exception as ex2:  # noqa: BLE001
+                                erro = f"{erro}; não deu para isolar a máquina: {_erro(ex2)}"
+                        falhas.append({"home_id": hid, "loja": it["loja"], "nome": c.get("name"), "erro": erro})
                     foto.append(reg)
                 if gravadas and p.get("temperatura") is not None:  # conferência: a Tuya descarta prop silenciosamente
                     try:
                         depois = {c.get("scene_id") or c.get("id"): c for c in await self.gw.cenas(hid)}
                         alvo = str(p["temperatura"])
                         for sid in gravadas:
-                            ts = [(a.get("executor_property") or {}).get("T") for a in depois.get(sid, {}).get("actions") or []]
+                            ts = [(a.get("executor_property") or {}).get("T") for a in depois.get(sid, {}).get("actions") or []
+                                  if a.get("entity_id") not in parciais.get(sid, set())]
                             if any(t is not None and str(t) != alvo for t in ts):
                                 falhas.append({"home_id": hid, "nome": depois[sid].get("name"),
                                                "erro": "Tuya gravou outro valor de temperatura"})

@@ -9,6 +9,7 @@ Só as rotas que este serviço usa. Todas comprovadas em produção pelo sof_tuy
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -51,18 +52,41 @@ class TuyaGateway:
                                    AsyncRateLimiter(qps_limit=qps, redis_client=rds, bucket_key_prefix="sofauto:qps:"))
         self.chamadas = 0
 
+    @staticmethod
+    def _passageiro(ex: Exception, metodo: str) -> bool:
+        """Erro que costuma sumir ao repetir: 1108 'uri path invalid' intermitente, rede, token.
+        Só repete leitura (GET) ou falha antes de enviar o pedido (token), para não gravar duas vezes."""
+        msg = str(getattr(ex, "message", ex))
+        antes_de_enviar = "fetching token" in msg
+        if metodo != "GET" and not antes_de_enviar:
+            return False
+        return antes_de_enviar or getattr(ex, "code", None) in (1108, 500, 501) or "Network error" in msg
+
     async def _r(self, metodo: str, caminho: str, corpo: dict | None = None) -> Any:
-        self.chamadas += 1
-        try:
-            dados = await self._cli.request(metodo, caminho, json_body=corpo)
-        except Exception as ex:  # registra o erro da Tuya com o corpo enviado (aparece nos logs da Vercel e no servidor.log)
-            linha = json.dumps({"tuya_erro": getattr(ex, "code", None), "msg": getattr(ex, "message", str(ex)),
-                                "metodo": metodo, "caminho": caminho, "corpo": corpo}, ensure_ascii=False)
-            print(linha, file=sys.stderr, flush=True)  # stderr: no PC o stdout é o canal do MCP
-            logging.warning(linha)
-            msg = getattr(ex, "message", str(ex))
-            raise type(ex)(f"{msg} ({metodo} {caminho})", code=getattr(ex, "code", None)) if hasattr(ex, "code") else ex
+        for tentativa in range(3):
+            self.chamadas += 1
+            try:
+                dados = await self._cli.request(metodo, caminho, json_body=corpo)
+                break
+            except Exception as ex:  # noqa: BLE001
+                if tentativa < 2 and self._passageiro(ex, metodo):
+                    logging.warning("tuya_repetindo %s %s: %s", metodo, caminho, getattr(ex, "message", ex))
+                    await asyncio.sleep(0.8 * (tentativa + 1))
+                    continue
+                self._falhou(ex, metodo, caminho, corpo)
         return dados.get("result")
+
+    @staticmethod
+    def _falhou(ex: Exception, metodo: str, caminho: str, corpo: dict | None):
+        """Registra o erro da Tuya com o corpo enviado (logs da Vercel e servidor.log) e repassa com a rota."""
+        linha = json.dumps({"tuya_erro": getattr(ex, "code", None), "msg": getattr(ex, "message", str(ex)),
+                            "metodo": metodo, "caminho": caminho, "corpo": corpo}, ensure_ascii=False)
+        print(linha, file=sys.stderr, flush=True)  # stderr: no PC o stdout é o canal do MCP
+        logging.warning(linha)
+        if not hasattr(ex, "code"):
+            raise ex
+        msg = getattr(ex, "message", str(ex))
+        raise type(ex)(f"{msg} ({metodo} {caminho})", code=getattr(ex, "code", None)) from ex
 
     async def automacoes(self, hid: str) -> list[dict]:
         return await self._r("GET", f"/v1.0/homes/{hid}/automations") or []
