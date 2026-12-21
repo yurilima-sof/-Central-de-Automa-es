@@ -103,10 +103,13 @@ def resumo_automacao(aut: dict, cenas_por_id: dict[str, dict]) -> dict:
 
 # ------------------------------------------------------------------ Meio Período
 def _vale_no_dia(h: dict, dia: date) -> bool:
-    if h.get("date"):
-        return str(h["date"]) == dia.strftime("%Y%m%d")
-    loops = h.get("loops") or "0000000"
-    return len(loops) == 7 and loops[idx_loops(dia)] == "1"
+    """Horário que se repete vale pelos dias da semana (loops): a Tuya grava em display.date o texto "null"
+    ou a data de criação, que não restringe nada. Só o de uso único (loops "0000000") vale pela data."""
+    loops = str(h.get("loops") or "0000000")
+    if len(loops) == 7 and "1" in loops:
+        return loops[idx_loops(dia)] == "1"
+    data = str(h.get("date") or "").strip()
+    return bool(re.fullmatch(r"\d{8}", data)) and data == dia.strftime("%Y%m%d")
 
 
 def decidir_meio_periodo(a: dict, dia: date, corte: str) -> tuple[bool, str]:
