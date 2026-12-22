@@ -465,7 +465,7 @@ $("#fecharBulk").onclick=()=>$("#bulk").hidden=true;
 function segBind(sel,fn){$(sel).addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;$$(sel+" button").forEach(x=>x.setAttribute("aria-pressed",x===b));fn(b.dataset.v);});}
 function acaoUI(){$$("[data-troca]").forEach(x=>x.hidden=S.acao!=="trocar");}
 segBind("#segAcao",v=>{S.acao=v;acaoUI();});segBind("#segTipo",v=>S.tipo=v);
-$("#btnFiltro").onclick=e=>{const filtros={home_ids:visiveis().map(l=>l.home_id),tipos:[S.tipo],nome_contem:$("#qNome").value.trim()||null};
+$("#btnFiltro").onclick=e=>{if(!visiveis().length)return toast("Nenhuma loja na lista. Ajuste a busca ou as UFs.",true);const filtros={home_ids:visiveis().map(l=>l.home_id),tipos:[S.tipo],nome_contem:$("#qNome").value.trim()||null};
   if(S.acao==="trocar"){if($("#bDe").value===$("#bPara").value)return toast("Escolha cenas diferentes para trocar.",true);Object.assign(filtros,{de:$("#bDe").value,para:$("#bPara").value});}
   busy(e.target.closest("button"),async()=>mostrarPlano(await call("planejar_automacoes",{acao:S.acao==="trocar"?"trocar_cena":S.acao,filtros})));};
 

@@ -35,6 +35,11 @@ def _erro(ex: Exception) -> str:
     return getattr(ex, "message", None) or str(ex)
 
 
+def _sem_lojas(f: dict) -> bool:
+    """Filtro com lista de lojas ou UFs presente mas vazia: nenhuma loja, nunca "todas"."""
+    return any(k in f and f[k] is not None and len(f[k]) == 0 for k in ("home_ids", "ufs"))
+
+
 def _agrupar(itens: list[dict]) -> dict[str, list[dict]]:
     g: dict[str, list[dict]] = defaultdict(list)
     for it in itens:
@@ -187,6 +192,8 @@ class Servico:
         alvo_ativa = acao == "ligar"
         inv = self.db.ler("inventario", {})
         f = filtros or {}
+        if selecao is None and _sem_lojas(f):
+            raise ValueError("Nenhuma loja na lista: ajuste a busca ou os filtros de UF.")
         rx = re.compile(f["nome_contem"], re.I) if f.get("nome_contem") else None
         escolhidos = {(str(s["home_id"]), s["automation_id"]) for s in selecao or []}
         itens, ja, bloqueadas = [], 0, {}
@@ -288,6 +295,8 @@ class Servico:
         else:
             if not f.get("de") or not f.get("para"):
                 raise ValueError("Informe a cena de origem e a de destino.")
+            if _sem_lojas(f):
+                raise ValueError("Nenhuma loja na lista: ajuste a busca ou os filtros de UF.")
             lojas = [l for l in self.lojas()
                      if (not f.get("home_ids") or str(l["home_id"]) in set(map(str, f["home_ids"])))
                      and (not f.get("ufs") or (l.get("uf") or "") in set(f["ufs"]))]
