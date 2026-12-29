@@ -231,6 +231,105 @@ class Servico:
                                 len(itens) + 2 * n_lojas,
                                 {"acao": acao, "ja_no_estado": ja, "bloqueadas": list(bloqueadas.values())})
 
+    # ---- agendar reativação (a própria Tuya reativa na data, como o religar do feriado)
+    async def planejar_agendar_ligar(self, filtros: dict | None = None) -> dict:
+        """filtros: {data 'AAAA-MM-DD', hora 'HH:MM' (padrão 06:00, hora da loja), lojas [códigos/home_ids]
+        ou home_ids, tipos opcional}. Reativa as automações desligadas hoje (menos as do sistema)."""
+        f = filtros or {}
+        try:
+            dia = date.fromisoformat(str(f.get("data") or "").strip())
+        except ValueError:
+            raise ValueError("Informe a data da reativação (AAAA-MM-DD).") from None
+        hora = D.hhmm(D.minutos(f.get("hora") or "06:00"))
+        quando = datetime.combine(dia, datetime.min.time()) + timedelta(minutes=D.minutos(hora))
+        if quando <= self.agora() + timedelta(minutes=5):
+            raise ValueError("A reativação precisa estar pelo menos 5 minutos no futuro.")
+        if quando - self.agora() > timedelta(days=60):
+            raise ValueError("Agende a reativação para no máximo 60 dias à frente.")
+        alvo = [str(x).strip().split(".")[-1] for x in (f.get("lojas") or []) if str(x).strip()]
+        if alvo:
+            lojas = self._lojas_escopo("loja", alvo)
+            faltam = sorted(set(a.lower() for a in alvo) - {str(l["home_id"]).lower() for l in lojas}
+                            - {(l.get("codigo") or "").lower() for l in lojas})
+            if faltam:
+                raise ValueError(f"Loja(s) não encontrada(s): {', '.join(faltam)}.")
+        elif f.get("home_ids"):
+            ids = set(map(str, f["home_ids"]))
+            lojas = [l for l in self.lojas() if str(l["home_id"]) in ids]
+        else:
+            raise ValueError("Nenhuma loja escolhida para a reativação.")
+        mvp, ja = self._feriados_mvp(), self._mps_ativos_por_loja()
+        itens, bloqueadas = [], []
+        for l in lojas:
+            hid = str(l["home_id"])
+            motivo = self._bloqueio(l) or self._conflito_dias(l, hid, [dia.isoformat()], mvp, ja)
+            if not motivo:
+                try:
+                    auts, cenas = await self._medir(asyncio.gather(self.gw.automacoes(hid), self.gw.cenas(hid)))
+                except Exception as ex:  # noqa: BLE001
+                    motivo = f"erro ao ler a Tuya: {_erro(ex)}"
+            if motivo:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": motivo})
+                continue
+            por_id = {self._sid(c): c for c in cenas}
+            reativar = []
+            for a in auts:
+                r = D.resumo_automacao(a, por_id)
+                if r["ativa"] or r["tipo"] == "sistema" or (f.get("tipos") and r["tipo"] not in f["tipos"]):
+                    continue
+                reativar.append({"id": r["id"], "nome": r["nome"], "tipo": r["tipo"],
+                                 "horarios": [h["time"] for h in r["horarios"]]})
+            if not reativar:
+                bloqueadas.append({"home_id": hid, "loja": l["nome"], "motivo": "nenhuma automação desligada para reativar"})
+                continue
+            itens.append({"home_id": hid, "loja": l["nome"], "codigo": l.get("codigo"), "fuso": l.get("fuso"),
+                          "reativar": reativar})
+        if not itens:
+            raise ValueError("Nada a agendar. " + "; ".join(f"{b['loja']}: {b['motivo']}" for b in bloqueadas[:8]))
+        n = sum(len(i["reativar"]) for i in itens)
+        return self._novo_plano("agendar_ligar", f"reativar {n} automação(ões) em {len(itens)} loja(s) em {dia:%d/%m/%Y} às {hora}",
+                                itens, 2 * len(itens), {"data": dia.isoformat(), "hora": hora, "bloqueadas": bloqueadas})
+
+    async def _exec_agendar_ligar(self, p: dict) -> dict:
+        dia = date.fromisoformat(p["data"])
+        quando = datetime.combine(dia, datetime.min.time()) + timedelta(minutes=D.minutos(p["hora"]))
+        if quando <= self.agora() + timedelta(minutes=2):
+            raise ValueError("O horário da reativação já passou: gere a prévia de novo.")
+        lojas_ok, falhas = {}, []
+        for it in p["itens"]:
+            hid = it["home_id"]
+            l = self.loja(hid)
+            if not self._liberada(l):
+                falhas.append({"home_id": hid, "loja": it["loja"], "nome": it["loja"], "erro": "loja sem liberação"})
+                continue
+            pref, fuso = self._pref(l), l.get("fuso") or "America/Recife"
+            ids = [a["id"] for a in it["reativar"]]
+            criados: list[tuple[str, str]] = []
+            async with self.db.trava(f"loja:{hid}"):
+                try:
+                    cena = await self.gw.criar_cena(hid, f"{pref}.REATIVAR {dia:%d/%m}", D.regras("ruleEnable", ids))
+                    criados.append(("cena", cena))
+                    auto = await self.gw.criar_automacao(hid, D.automacao_uso_unico(
+                        f"{pref}.REATIVAR {dia:%d/%m} {p['hora']}", dia, p["hora"], fuso, cena))
+                    criados.append(("auto", auto))
+                    lojas_ok[hid] = {"pausadas": ids, "nomes": [a["nome"] for a in it["reativar"]], "loja": it["loja"],
+                                     "cena_id": None, "auto_id": None, "cena_fim_id": cena, "auto_fim_id": auto}
+                except Exception as ex:  # noqa: BLE001  -> desfaz o que foi criado nesta loja
+                    falhas.append({"home_id": hid, "loja": it["loja"], "nome": it["loja"], "erro": _erro(ex)})
+                    for tipo, oid in reversed(criados):
+                        await self._apagar_quieto(self.gw.apagar_automacao if tipo == "auto" else self.gw.apagar_cena, hid, oid)
+        rid = None
+        if lojas_ok:
+            rid = f"RA{self.agora():%Y%m%d%H%M%S}"
+            reg = {"id": rid, "modo": "reativar", "nome": "Reativação", "data": p["data"], "data_fim": p["data"],
+                   "corte": p["hora"], "religar": p["hora"], "desativa_as": p["hora"], "desligar_no_corte": False,
+                   "escopo": "loja", "alvo": list(lojas_ok), "status": "programado",
+                   "criado_em": self.agora().isoformat(timespec="seconds"), "lojas": lojas_ok,
+                   "criado_por": self.usuario, "criado_por_nome": self.usuario_nome}
+            self.db.atualizar("meio_periodo", [], lambda ms: [reg, *ms][:200])
+        lote_id = self._salvar_lote(p, [])
+        return {"ok": not falhas, "lote_id": lote_id, "mp_id": rid, "feitos": len(lojas_ok), "pulados": 0, "falhas": falhas}
+
     # ---- trocar a cena que a automação dispara
     @staticmethod
     def _sid(c: dict | None) -> str | None:
@@ -253,7 +352,7 @@ class Servico:
         out: dict[str, set] = defaultdict(set)
         agora = self.agora()
         for mp in self.db.ler("meio_periodo", []):
-            if mp["status"] not in ("programado", "em_andamento"):
+            if mp["status"] not in ("programado", "em_andamento") or mp.get("modo") == "reativar":
                 continue
             ini = datetime.combine(date.fromisoformat(mp["data"]), datetime.min.time()) + \
                 timedelta(minutes=D.minutos(mp["desativa_as"]) - 2)
@@ -515,7 +614,7 @@ class Servico:
 
     @staticmethod
     def _rotulo_mp(m: dict) -> str:
-        return "feriado" if m.get("modo") == "feriado" else "meio período"
+        return {"feriado": "feriado", "reativar": "reativação agendada"}.get(m.get("modo"), "meio período")
 
     def _conflito_dias(self, l: dict, hid: str, dias: list[str], mvp: dict, ja: dict, ignorar: str | None = None) -> str | None:
         """Motivo de bloqueio por calendário: feriado do outro sistema, loja em feriado lá agora, ou outro programado aqui."""
@@ -638,6 +737,8 @@ class Servico:
         """Muda dia, corte, horário de religar, nome ou o disparo de desligar de um meio período ainda não iniciado.
         As lojas continuam as mesmas (para mudar lojas: cancelar e programar de novo)."""
         mp = self._mp(mp_id)
+        if mp.get("modo") == "reativar":
+            raise ValueError("Reativação agendada não se edita: cancele e agende de novo.")
         if mp["status"] != "programado":
             raise ValueError(f"Só dá para editar um {self._rotulo_mp(mp)} programado.")
         if mp.get("modo") == "feriado":
@@ -785,6 +886,7 @@ class Servico:
         exec_ = {"automacoes": self._exec_automacoes, "desfazer_automacoes": self._exec_automacoes,
                  "cenas": self._exec_cenas, "desfazer_cenas": self._exec_desfazer_cenas,
                  "meio_periodo": self._exec_meio_periodo, "editar_meio_periodo": self._exec_editar_mp,
+                 "agendar_ligar": self._exec_agendar_ligar,
                  "cancelar_meio_periodo": self._exec_cancelar_mp,
                  "trocar_cena": self._exec_trocar_cena, "desfazer_trocar_cena": self._exec_trocar_cena}[p["tipo"]]
         antes = self.gw.chamadas

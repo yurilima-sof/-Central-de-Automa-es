@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 
 DESLIG_RE = re.compile(r"T-OFF|\bOFF\b|VARREDURA|FECHAMENTO|DESLIG", re.I)
 VAZAMENTO_RE = re.compile(r"VAZAMENTO", re.I)
-SISTEMA_RE = re.compile(r"FERIADO|MEIO-PERIODO|DIN-|AGENDA|·vento", re.I)
+SISTEMA_RE = re.compile(r"FERIADO|MEIO-PERIODO|REATIVAR|DIN-|AGENDA|·vento", re.I)
 VENTO_RE = re.compile(r"·vento|\bvento\b", re.I)
 PERFIS = ("T-HIGH", "T-MEDIUM", "T-LOW", "T-FREEZER")
 PROPS_AC = {"T", "F", "M", "Power", "PowerOff"}

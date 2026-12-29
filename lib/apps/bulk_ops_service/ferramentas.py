@@ -69,7 +69,9 @@ class Ferramentas:
     # ---------------------------------------------------------------- prévias (não alteram nada)
     async def planejar_automacoes(self, acao: str, selecao: list[dict] | None = None,
                                   filtros: dict | None = None) -> dict:
-        """acao: ligar | desligar | trocar_cena (filtros.de/para = cena de origem/destino; selecao pode trazer de/para)."""
+        """acao: ligar | desligar | trocar_cena | agendar_ligar (filtros.de/para = cena de origem/destino; selecao pode trazer de/para)."""
+        if acao == "agendar_ligar":  # filtros: data, hora, lojas (códigos) ou home_ids
+            return enxuto(await self.svc.planejar_agendar_ligar(filtros))
         if acao == "trocar_cena":
             p = enxuto(await self.svc.planejar_trocar_cena(selecao, filtros))
             p["itens"] = [{k: v for k, v in i.items() if k not in ("esperado", "nova", "antes")} for i in p["itens"]]
