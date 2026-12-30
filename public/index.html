@@ -298,7 +298,7 @@ input,textarea,[contenteditable=true]{caret-color:auto}
       </div>
       <div class="switchrow"><label class="sw"><input type="checkbox" id="mOff" checked aria-label="Desligar as máquinas no horário"><span></span></label><span id="mOffLbl">Desligar as máquinas no horário</span></div>
       <div id="mOnde"><div class="sm muted" style="margin-bottom:6px">Onde</div>
-        <div class="seg" id="segEscopo"><button type="button" data-v="loja" aria-pressed="true">Lojas</button><button type="button" data-v="cidade">Cidades</button><button type="button" data-v="uf">UFs</button><button type="button" data-v="todas">Todas</button></div>
+        <div class="seg" id="segEscopo"><button type="button" data-v="loja" aria-pressed="true">Lojas</button><button type="button" data-v="cliente">Clientes</button><button type="button" data-v="cidade">Cidades</button><button type="button" data-v="uf">UFs</button><button type="button" data-v="todas">Todas</button></div>
         <div id="mAlvo" style="margin-top:12px"></div></div>
       <div class="row" style="align-items:center"><button class="btn btn--primary" id="btnMP" type="button">Ver prévia <span class="cost" id="mCost"></span></button><span class="why" id="mWhy"></span></div>
     </section>
@@ -435,6 +435,9 @@ async function call(tool,input={}){
   return v&&!Array.isArray(v)&&typeof v==="object"&&Object.keys(v).length===1&&Array.isArray(v.result)?v.result:v;
 }
 async function busy(btn,fn){btn&&btn.setAttribute("aria-busy","true");try{return await fn();}catch(e){toast(msgErro(e),true);}finally{btn&&btn.removeAttribute("aria-busy");}}
+const GRUPOS={"Blue Educação": "0001", "Autonunes / Auto Oriente": "0002 0013 0014 0080 0081 0082", "HOSL": "0003", "VIA1": "0004 0007 0008", "SALTA": "0005", "Parvi": "0006 0009 0012 0015 0016 0017 0018 0019 0020 0021 0022 0026 0027 0030 0031 0032 0033 0034 0036 0037 0038 0039 0040 0041 0042 0043 0044 0045 0046 0047 0048 0049 0050 0051 0052 0053 0054 0055 0056 0057 0058 0059 0060 0061 0062 0063 0064 0065 0066 0068 0069 0070 0071 0072 0073 0074 0075 0076 0077 0078", "SAEL": "0010", "Cognitivo": "0011", "Novo Atacarejo": "0035"};
+const grupoDe=l=>{for(const[g,cs]of Object.entries(GRUPOS))if(l.codigo&&cs.split(" ").includes(l.codigo))return g;return "";};
+const alvoCliente=()=>S.lojas.filter(l=>l.liberada&&S.mAlvo.has(grupoDe(l))).map(l=>l.home_id);
 const nomeLoja=l=>`${l.codigo?`<span class="muted">${esc(l.codigo)}</span> `:""}${esc(l.nome)}`;
 const lugar=l=>l.cidade?`${l.cidade}, ${l.uf}`:(l.uf||"Sem UF");
 function dias(loops){if(!loops||loops.length!==7)return"";const m={"1111111":"todos os dias","0111110":"seg a sex","0111111":"seg a sáb","1000001":"sáb e dom","0000000":"data única"}[loops];
@@ -605,6 +608,8 @@ function renderMAlvo(){
   const lib=S.lojas.filter(l=>l.liberada);let h="";
   if(S.escopo==="todas")h=`<p class="sm muted" style="margin:0">Todas as ${lib.length} lojas liberadas.</p>`;
   else if(S.escopo==="loja")h=`<div class="pick">${S.lojas.map(l=>`<label class="lp"><input type="checkbox" class="chk" data-m="${esc(l.home_id)}" ${S.mAlvo.has(l.home_id)?"checked":""} ${l.liberada?"":"disabled"}><span><b>${nomeLoja(l)}</b><small>${l.liberada?esc(lugar(l)):"só leitura"}</small></span></label>`).join("")}</div>`;
+  else if(S.escopo==="cliente"){const vs=[...new Set(S.lojas.map(grupoDe).filter(Boolean))].sort((a,b)=>(b==="Parvi")-(a==="Parvi")||(b.startsWith("Autonunes"))-(a.startsWith("Autonunes"))||a.localeCompare(b));
+    h=`<div class="ufs" style="flex-wrap:wrap">${vs.map(v=>`<button type="button" data-m="${esc(v)}" aria-pressed="${S.mAlvo.has(v)}">${esc(v)} (${lib.filter(l=>grupoDe(l)===v).length})</button>`).join("")}</div>${S.mAlvo.size?`<p class="sm muted" style="margin:8px 0 0">${esc(S.lojas.filter(l=>l.liberada&&S.mAlvo.has(grupoDe(l))).map(l=>l.codigo).join(", "))}</p>`:""}`;}
   else{const k=S.escopo==="uf"?"uf":"cidade",vs=[...new Set(S.lojas.map(l=>l[k]).filter(Boolean))].sort();
     h=`<div class="ufs" style="flex-wrap:wrap">${vs.map(v=>`<button type="button" data-m="${esc(v)}" aria-pressed="${S.mAlvo.has(v)}">${esc(v)} (${lib.filter(l=>l[k]===v).length})</button>`).join("")}</div>`;}
   $("#mAlvo").innerHTML=h;mCheck();
@@ -613,7 +618,7 @@ $("#mAlvo").addEventListener("click",e=>{const b=e.target.closest("button[data-m
 $("#mAlvo").addEventListener("change",e=>{const v=e.target.dataset?.m;if(!v)return;e.target.checked?S.mAlvo.add(v):S.mAlvo.delete(v);mCheck();});
 ["#mData","#mDataFim","#mCorte","#mReligar"].forEach(s=>$(s).addEventListener("input",mCheck));
 $("#mData").addEventListener("change",()=>{if(S.mModo==="feriado"&&(!$("#mDataFim").value||$("#mDataFim").value<$("#mData").value))$("#mDataFim").value=$("#mData").value;mCheck();});
-function nLojasMP(){if(S.edit)return Object.keys(S.edit.lojas).length;if(S.escopo==="todas")return S.lojas.filter(l=>l.liberada).length;if(S.escopo==="loja")return S.mAlvo.size;
+function nLojasMP(){if(S.edit)return Object.keys(S.edit.lojas).length;if(S.escopo==="todas")return S.lojas.filter(l=>l.liberada).length;if(S.escopo==="loja")return S.mAlvo.size;if(S.escopo==="cliente")return alvoCliente().length;
   const k=S.escopo==="uf"?"uf":"cidade";return S.lojas.filter(l=>l.liberada&&S.mAlvo.has(l[k])).length;}
 function mCheck(){const n=nLojasMP(),c=$("#mCorte").value,r=$("#mReligar").value,d=$("#mData").value,f=$("#mDataFim").value;let why="";
   if(S.mModo==="feriado"){if(!d||!f||!r)why="Informe as datas e o horário de religar.";else if(d<hoje())why="A data inicial já passou.";else if(f<d)why="A data final precisa ser igual ou depois da inicial.";else if(diasEntre(d,f)>7)why="Feriado de no máximo 7 dias seguidos.";else if(!n)why="Escolha onde aplicar.";}
@@ -621,7 +626,7 @@ function mCheck(){const n=nLojasMP(),c=$("#mCorte").value,r=$("#mReligar").value
   $("#mWhy").textContent=why;$("#btnMP").disabled=!!why;$("#mCost").textContent=n?`${n*2} chamadas`:"";}
 $("#btnMP").onclick=e=>busy(e.target.closest("button"),async()=>mostrarPlano(await call("meio_periodo_planejar",S.edit
   ?{editar_mp_id:S.edit.id,data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,nome:$("#mNome").value.trim()||null,desligar_no_corte:$("#mOff").checked,...(S.mModo==="feriado"?{data_fim:$("#mDataFim").value}:{})}
-  :{data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,escopo:S.escopo,alvo:S.escopo==="todas"?null:[...S.mAlvo],nome:$("#mNome").value.trim()||TXT_MODO[S.mModo].nome,desligar_no_corte:$("#mOff").checked,...(S.mModo==="feriado"?{modo:"feriado",data_fim:$("#mDataFim").value}:{})})));
+  :{data:$("#mData").value,corte:$("#mCorte").value,religar:$("#mReligar").value,escopo:S.escopo==="cliente"?"loja":S.escopo,alvo:S.escopo==="todas"?null:S.escopo==="cliente"?alvoCliente():[...S.mAlvo],nome:$("#mNome").value.trim()||TXT_MODO[S.mModo].nome,desligar_no_corte:$("#mOff").checked,...(S.mModo==="feriado"?{modo:"feriado",data_fim:$("#mDataFim").value}:{})})));
 function editarMP(m){S.edit=m;
   if(!m){$("#mEditInfo").hidden=true;$("#mOnde").hidden=false;$("#btnMP").firstChild.textContent="Ver prévia ";mCheck();return;}
   setModo(m.modo==="feriado"?"feriado":"meio_periodo",true);
@@ -693,7 +698,8 @@ function mostrarPlano(p){S.plano=p;
     <div class="sheet__foot"><button type="button" class="btn btn--primary" id="pOk">${esc(rotulo(p))} <span class="cost">${fmt(p.chamadas_estimadas)} chamadas</span></button><button type="button" class="btn" id="pNo">Descartar</button></div>`;
   $("#sheet").hidden=false;$("#pOk").focus();
   $("#pNo").onclick=$("#pX").onclick=fecharSheet;
-  $("#pOk").onclick=e=>busy(e.target.closest("button"),async()=>{const r=await call("executar",{plano_id:p.id,codigo:p.codigo});$("#pOk").disabled=true;$("#pNo").textContent="Fechar";resultado(r,p);});
+  $("#pOk").onclick=e=>busy(e.target.closest("button"),async()=>{let r=await call("executar",{plano_id:p.id,codigo:p.codigo});
+    while(r&&r.continua){toast(`Programando: ${r.feitos} de ${r.total} lojas prontas. Continuando…`);r=await call("executar",{plano_id:p.id,codigo:p.codigo});}$("#pOk").disabled=true;$("#pNo").textContent="Fechar";resultado(r,p);});
 }
 $("#sheet").addEventListener("click",e=>{if(e.target.id==="sheet")fecharSheet();});
 addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("#ajuda").hidden)return fecharAjuda();if(e.key==="Escape"&&!$("#sheet").hidden)fecharSheet();});
